@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- A red pencil deletes a word. The dots below the word restore it. -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#F7F3EA"/>
+  <g fill="#2B2A28">
+    <rect x="236" y="292" width="430" height="52" rx="10"/>
+    <rect x="236" y="466" width="196" height="52" rx="10"/>
+    <rect x="468" y="466" width="320" height="52" rx="10"/>
+    <rect x="236" y="680" width="312" height="52" rx="10"/>
+  </g>
+  <path d="M446 508C540 470 700 512 812 474" fill="none" stroke="#D33A2C" stroke-width="22" stroke-linecap="round"/>
+  <g fill="#D33A2C">
+    <circle cx="494" cy="580" r="21"/>
+    <circle cx="584" cy="580" r="21"/>
+    <circle cx="674" cy="580" r="21"/>
+    <circle cx="764" cy="580" r="21"/>
+  </g>
+</svg>
