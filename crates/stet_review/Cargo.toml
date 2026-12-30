@@ -1,0 +1,18 @@
+[package]
+name = "stet_review"
+description = "Reviews English and Japanese prose for clarity, and explains how to fix each problem"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

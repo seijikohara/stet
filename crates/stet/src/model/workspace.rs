@@ -1,0 +1,957 @@
+//! The open folder and the open documents.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use futures_channel::mpsc;
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window,
+};
+use stet_core::{
+    Control, Error,
+    document::Contents,
+    export,
+    library::{BrokenLink, Destination, FileKind, Index, Library, Rename, RenameFailure},
+    markdown::Link,
+};
+use stet_macos::FolderWatcher;
+
+use super::{
+    after_save,
+    kept::Kept,
+    session::{RestoreMark, Session},
+    tab::{Location, Pending, Tab, TabEvent},
+};
+use crate::{
+    environment::Environment,
+    format,
+    settings::{SavedTab, Settings},
+};
+
+/// The app reads the changed files after this pause, because one command of Git can
+/// change many files.
+const CHANGE_DELAY: Duration = Duration::from_millis(100);
+/// The app reads the changed files at the latest after this time. A build can change files
+/// without a pause.
+const LONGEST_CHANGE_DELAY: Duration = Duration::from_secs(1);
+/// After this time, the window drew the documents of the last session, and the review read
+/// them. A document that ends the app does it in this time.
+const RESTORE_TIME: Duration = Duration::from_secs(5);
+/// The number of files that the list of files shows first.
+const RECENT_LIMIT: usize = 20;
+
+/// A place in a document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    /// The insertion point does not move.
+    #[default]
+    Unchanged,
+    /// A range of bytes.
+    Range(std::ops::Range<usize>),
+    /// The name of a heading after the `#` of a link.
+    Anchor(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceEvent {
+    /// The folder, a document, or the list of documents changed.
+    Changed,
+    /// The index of the folder is new.
+    Indexed,
+    /// The window shows another document.
+    Activated,
+    /// The document in the window sent an event.
+    Document(TabEvent),
+    /// The app did not open the documents of the last session, because they ended the last
+    /// start.
+    RestoreSkipped,
+    /// The app cannot do what the user asked for.
+    Failed {
+        title: SharedString,
+        message: SharedString,
+    },
+}
+
+pub struct Workspace {
+    /// The folder that the user opened. Without a folder, the library has one file.
+    folder: Option<PathBuf>,
+    library: Option<Arc<Library>>,
+    index: Option<Arc<Index>>,
+    is_reading: bool,
+    broken: Vec<BrokenLink>,
+    tabs: Vec<OpenTab>,
+    active: usize,
+    /// The files that the user opened. The last one is the first.
+    recent: Vec<Arc<Path>>,
+    kept: Entity<Kept>,
+    /// Cancels the reading of the folder before.
+    control: Control,
+    watcher: Option<FolderWatcher>,
+    /// The changed files that the app did not read yet.
+    changed: Vec<PathBuf>,
+    refresh: Task<()>,
+    /// Reads the changed files if the changes have no pause.
+    latest_refresh: Task<()>,
+    /// Whether the app still reads the documents of the last session.
+    is_restoring: bool,
+    /// The session that the app did not open.
+    skipped: Option<Session>,
+    /// Keeps the mark until the documents are open.
+    restore: Task<()>,
+    _changes: Task<()>,
+}
+
+struct OpenTab {
+    tab: Entity<Tab>,
+    _events: Subscription,
+}
+
+impl EventEmitter<WorkspaceEvent> for Workspace {}
+
+impl Workspace {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let path = Environment::get(cx).kept();
+        let saved = Kept::read(&path).inspect_err(|error| log::warn!("{error}"));
+        // Without the saved decisions, a write would remove them.
+        let is_readable = saved.is_ok();
+        let kept = cx.new(|_| saved.unwrap_or_default());
+        if is_readable {
+            cx.observe(&kept, move |_, kept, cx| {
+                if let Err(error) = kept.read(cx).write(&path) {
+                    log::warn!("{error}");
+                }
+            })
+            .detach();
+        }
+        let (watcher, changes) = if Environment::get(cx).watches_files {
+            Self::watch(cx)
+        } else {
+            (None, Task::ready(()))
+        };
+        Self {
+            folder: None,
+            library: None,
+            index: None,
+            is_reading: false,
+            broken: Vec::new(),
+            tabs: Vec::new(),
+            active: 0,
+            recent: Vec::new(),
+            kept,
+            control: Control::default(),
+            watcher,
+            changed: Vec::new(),
+            refresh: Task::ready(()),
+            latest_refresh: Task::ready(()),
+            is_restoring: false,
+            skipped: None,
+            restore: Task::ready(()),
+            _changes: changes,
+        }
+    }
+
+    fn watch(cx: &mut Context<Self>) -> (Option<FolderWatcher>, Task<()>) {
+        let (sender, mut changes) = mpsc::unbounded();
+        let watcher = FolderWatcher::new(move |paths| {
+            // The receiver exists until the window closes.
+            let _ = sender.unbounded_send(paths);
+        })
+        .inspect_err(|error| log::warn!("The app cannot follow changes of files: {error}"));
+        let task = cx.spawn(async move |this, cx| {
+            while let Ok(paths) = changes.recv().await {
+                let result = this.update(cx, |this, cx| this.files_changed(paths, cx));
+                if result.is_err() {
+                    return;
+                }
+            }
+        });
+        (watcher.ok(), task)
+    }
+
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    pub fn index(&self) -> Option<&Arc<Index>> {
+        self.index.as_ref()
+    }
+
+    /// Returns whether the app reads a folder for the first time.
+    pub fn is_reading(&self) -> bool {
+        self.is_reading
+    }
+
+    pub fn broken_links(&self) -> &[BrokenLink] {
+        &self.broken
+    }
+
+    pub fn tabs(&self) -> impl ExactSizeIterator<Item = &Entity<Tab>> {
+        self.tabs.iter().map(|open| &open.tab)
+    }
+
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    pub fn active(&self) -> Option<&Entity<Tab>> {
+        self.tabs.get(self.active).map(|open| &open.tab)
+    }
+
+    pub fn recent(&self) -> &[Arc<Path>] {
+        &self.recent
+    }
+
+    pub fn kept(&self) -> &Entity<Kept> {
+        &self.kept
+    }
+
+    /// Returns the open document of a file.
+    pub fn tab_of(&self, path: &Path, cx: &App) -> Option<usize> {
+        self.tabs().position(|tab| tab.read(cx).path() == path)
+    }
+
+    /// Reads a folder. The open documents stay open.
+    pub fn open_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.read_library(folder, true, cx);
+    }
+
+    fn read_library(&mut self, path: PathBuf, is_folder: bool, cx: &mut Context<Self>) {
+        self.control.cancel();
+        self.control = Control::default();
+        self.is_reading = is_folder;
+        let control = self.control.clone();
+        let reading = cx.background_spawn({
+            let path = path.clone();
+            async move { Library::open(&path, &control) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = reading.await;
+            // The window can be closed.
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(library) => this.install(library, is_folder, cx),
+                // Another folder replaced this one.
+                Err(Error::Canceled) => {}
+                Err(error) => {
+                    this.is_reading = false;
+                    this.fail(
+                        format!("Stet cannot open {}", format::path(&path)),
+                        &error,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn install(&mut self, library: Library, is_folder: bool, cx: &mut Context<Self>) {
+        let index = library.index();
+        let root = index.root().to_owned();
+        self.is_reading = false;
+        self.library = Some(Arc::new(library));
+        self.index = Some(index);
+        self.broken.clear();
+        self.folder = is_folder.then(|| root.clone());
+        if is_folder {
+            Settings::update(cx, |values| values.remember(&root));
+        }
+        self.follow(&root, is_folder);
+        self.find_broken_links(cx);
+        cx.emit(WorkspaceEvent::Changed);
+        cx.emit(WorkspaceEvent::Indexed);
+        cx.notify();
+    }
+
+    fn follow(&mut self, folder: &Path, includes_subfolders: bool) {
+        if let Some(watcher) = &mut self.watcher
+            && let Err(error) = watcher.watch(folder, includes_subfolders)
+        {
+            log::warn!("The app cannot follow {}: {error}", folder.display());
+        }
+    }
+
+    /// Adds changes of the disk to the index and to the documents.
+    pub fn files_changed(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let read_after = |delay| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update(cx, |this: &mut Self, cx| this.read_changes(cx));
+            })
+        };
+        if self.changed.is_empty() {
+            self.latest_refresh = read_after(LONGEST_CHANGE_DELAY);
+        }
+        self.refresh = read_after(CHANGE_DELAY);
+        self.changed.extend(paths);
+    }
+
+    /// Reads the folder and the files of all documents again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let roots = self.index.iter().map(|index| index.root().to_owned());
+        let files = self.tabs().map(|tab| tab.read(cx).path().to_owned());
+        self.changed = roots.chain(files).collect();
+        self.read_changes(cx);
+    }
+
+    fn read_changes(&mut self, cx: &mut Context<Self>) {
+        let changed = std::mem::take(&mut self.changed);
+        if changed.is_empty() {
+            return;
+        }
+        for tab in self.tabs() {
+            let path = tab.read(cx).path().to_owned();
+            // The change of a folder can contain the file.
+            if changed.iter().any(|changed| path.starts_with(changed)) {
+                tab.update(cx, |tab, cx| tab.check_file(cx));
+            }
+        }
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let control = self.control.clone();
+        let updating = cx.background_spawn({
+            let library = library.clone();
+            async move { library.update(&changed, &control) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = updating.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(true) => this.show_index(&library, cx),
+                Ok(false) | Err(Error::Canceled) => {}
+                Err(error) => {
+                    this.fail("Stet cannot read the folder again", &error, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Shows the new index of a library, unless another folder replaced it.
+    fn show_index(&mut self, library: &Arc<Library>, cx: &mut Context<Self>) {
+        let current = self.library.as_ref();
+        if current.is_some_and(|current| Arc::ptr_eq(current, library)) {
+            self.index = Some(library.index());
+            self.find_broken_links(cx);
+            cx.emit(WorkspaceEvent::Indexed);
+            cx.notify();
+        }
+    }
+
+    fn find_broken_links(&self, cx: &mut Context<Self>) {
+        let Some(index) = self.index.clone() else {
+            return;
+        };
+        let control = self.control.clone();
+        let searching = cx.background_spawn({
+            let index = index.clone();
+            async move { index.broken_links(&control) }
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(broken) = searching.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let current = this.index.as_ref();
+                if current.is_some_and(|current| Arc::ptr_eq(current, &index)) {
+                    this.broken = broken;
+                    cx.emit(WorkspaceEvent::Indexed);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Shows a file, and selects a place in it.
+    pub fn open_file(
+        &mut self,
+        path: PathBuf,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = resolved(path);
+        if let Some(index) = self.tab_of(&path, cx) {
+            self.activate(index, cx);
+            self.show_target(target, window, cx);
+            return;
+        }
+        let reading = cx.background_spawn({
+            let path = path.clone();
+            async move { Contents::read(&path) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = reading.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(contents) => {
+                    // A second click can open the same file.
+                    if this.tab_of(&path, cx).is_none() {
+                        let location = Location::File(path.clone());
+                        this.add(location, contents, true, window, cx);
+                    }
+                    this.show_target(target, window, cx);
+                    this.remember(&path);
+                    this.follow_file(&path, cx);
+                }
+                Err(error) => {
+                    this.fail(
+                        format!("Stet cannot open {}", format::name(&path)),
+                        &error,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Makes the links and the changes available for a file outside the folder.
+    fn follow_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let is_inside = self
+            .folder
+            .as_ref()
+            .is_some_and(|folder| path.starts_with(folder));
+        if is_inside {
+            return;
+        }
+        if let Some(parent) = path.parent() {
+            self.follow(parent, false);
+        }
+        if self.folder.is_none() && !self.is_reading {
+            self.read_library(path.to_owned(), false, cx);
+        }
+    }
+
+    fn remember(&mut self, path: &Path) {
+        self.recent.retain(|known| **known != *path);
+        self.recent.insert(0, Arc::from(path));
+        self.recent.truncate(RECENT_LIMIT);
+    }
+
+    /// Creates a document without a file. `folder` is the place for its later file.
+    pub fn new_document(
+        &mut self,
+        folder: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let drafts = Environment::get(cx).drafts();
+        let number = (1..)
+            .find(|number| {
+                let path = drafts.join(draft_file(*number));
+                !path.exists() && self.tab_of(&path, cx).is_none()
+            })
+            .unwrap_or_default();
+        let location = Location::Draft {
+            path: drafts.join(draft_file(number)),
+            name: draft_name(number).into(),
+            folder: folder.or_else(|| self.folder.clone()),
+        };
+        let contents = Contents::new("", Settings::get(cx).new_format());
+        self.add(location, contents, false, window, cx);
+    }
+
+    fn add(
+        &mut self,
+        location: Location,
+        contents: Contents,
+        has_file: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kept = self.kept.clone();
+        let tab = cx.new(|cx| Tab::new(location, contents, has_file, kept, window, cx));
+        let events = cx.subscribe_in(&tab, window, |this, tab, event, window, cx| {
+            this.handle(tab, event, window, cx);
+        });
+        let position = if self.tabs.is_empty() {
+            0
+        } else {
+            self.active + 1
+        };
+        let open = OpenTab {
+            tab,
+            _events: events,
+        };
+        self.tabs.insert(position, open);
+        self.activate(position, cx);
+    }
+
+    fn handle(
+        &mut self,
+        tab: &Entity<Tab>,
+        event: &TabEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active() == Some(tab) {
+            cx.emit(WorkspaceEvent::Document(event.clone()));
+        }
+        match event {
+            TabEvent::Changed => cx.emit(WorkspaceEvent::Changed),
+            TabEvent::Saved => {
+                self.save_session(cx);
+                let path = tab.read(cx).path().to_owned();
+                // The index also has to know a file if macOS reports no change.
+                if !tab.read(cx).is_draft() {
+                    self.files_changed(vec![path], cx);
+                }
+                cx.emit(WorkspaceEvent::Changed);
+            }
+            TabEvent::OpenLink(link) => self.open_link(tab, link, window, cx),
+            TabEvent::SelectionChanged | TabEvent::Scrolled | TabEvent::Analyzed => {}
+        }
+    }
+
+    /// Shows the destination of a link in a document.
+    pub fn open_link(
+        &mut self,
+        tab: &Entity<Tab>,
+        link: &Link,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from = tab.read(cx).path().to_owned();
+        let Some(index) = self.index.clone() else {
+            return;
+        };
+        match index.resolve(&from, link.kind, &link.target) {
+            Destination::External(url) => match address(&url) {
+                Some(url) => cx.open_url(&url),
+                None => cx.emit(WorkspaceEvent::Failed {
+                    title: "Stet does not open this link".into(),
+                    message: format!(
+                        "The address {url} can start an app. If you trust it, copy it to the \
+                         app that opens it."
+                    )
+                    .into(),
+                }),
+            },
+            Destination::File { path, anchor } => {
+                if FileKind::of(&path) == FileKind::Markdown {
+                    let target = anchor.map_or(Target::Unchanged, Target::Anchor);
+                    self.open_file(path, target, window, cx);
+                } else {
+                    stet_macos::reveal_in_finder(&path);
+                }
+            }
+            Destination::Folder(folder) => stet_macos::reveal_in_finder(&folder),
+            Destination::Missing => cx.emit(WorkspaceEvent::Failed {
+                title: "The link is broken".into(),
+                message: format!("No file has the path {}. Change the link.", link.target).into(),
+            }),
+        }
+    }
+
+    /// Selects a place in the active document.
+    pub fn show_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active().cloned() else {
+            return;
+        };
+        let range = match target {
+            Target::Unchanged => return,
+            Target::Range(range) => range,
+            Target::Anchor(anchor) => match tab.read(cx).page().position_of(&anchor) {
+                Some(position) => position..position,
+                None => return,
+            },
+        };
+        let editor = tab.read(cx).editor().clone();
+        editor.update(cx, |editor, cx| {
+            // The file can be shorter than its version in the index.
+            let text = editor.document().text();
+            let limit = |position: usize| text.floor_char_boundary(position);
+            let range = limit(range.start)..limit(range.end);
+            editor.reveal(range, window, cx);
+        });
+    }
+
+    pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if let Some(previous) = self.active().cloned()
+            && index != self.active
+        {
+            previous.update(cx, |tab, cx| {
+                tab.show_note(None, cx);
+                if tab.pending(cx) == Pending::Save {
+                    tab.save(cx);
+                }
+            });
+        }
+        self.active = index;
+        let tab = self.tabs[index].tab.read(cx);
+        if !tab.is_draft() {
+            let path = tab.path().to_owned();
+            self.remember(&path);
+        }
+        self.save_session(cx);
+        cx.emit(WorkspaceEvent::Activated);
+        cx.emit(WorkspaceEvent::Changed);
+        cx.notify();
+    }
+
+    /// Returns whether an event can change what a view shows about the open document.
+    pub fn is_about_document(event: &WorkspaceEvent) -> bool {
+        match event {
+            WorkspaceEvent::Activated => true,
+            WorkspaceEvent::Document(event) => *event != TabEvent::Scrolled,
+            _ => false,
+        }
+    }
+
+    /// Continues with another file for a document, and explains an error.
+    pub fn save_as(
+        &mut self,
+        tab: &Entity<Tab>,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let path = resolved(path);
+        if tab.read(cx).path() == path {
+            tab.update(cx, Tab::save);
+            return Task::ready(());
+        }
+        if self.tab_of(&path, cx).is_some() {
+            cx.emit(WorkspaceEvent::Failed {
+                title: format!("{} is open in another tab", format::name(&path)).into(),
+                message: "Select another name, or close that document first.".into(),
+            });
+            return Task::ready(());
+        }
+        let saving = tab.update(cx, |tab, cx| tab.save_as(path.clone(), cx));
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = saving.await else {
+                return;
+            };
+            // The window can be closed.
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(()) => this.follow_file(&path, cx),
+                Err(error) => {
+                    let title = format!("The text is not in {}", format::name(&path));
+                    this.fail(title, &error, cx);
+                }
+            });
+        })
+    }
+
+    /// Closes a document. The caller asks about changes that no file contains.
+    pub fn close(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let closed = self.tabs.remove(index).tab;
+        closed.update(cx, Tab::discard_draft);
+        if index < self.active || self.active == self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.save_session(cx);
+        cx.emit(WorkspaceEvent::Activated);
+        cx.emit(WorkspaceEvent::Changed);
+        cx.notify();
+    }
+
+    /// Moves a file or a folder with its latest text to the Trash, and closes its
+    /// documents.
+    pub fn trash(&mut self, path: &Path, window: &Window, cx: &mut Context<Self>) {
+        let (path, tabs) = (path.to_owned(), self.files_in(path, cx));
+        let title = format!("Stet cannot move {} to the Trash", format::name(&path));
+        after_save(tabs.clone(), window, cx, move |this, is_saved, _, cx| {
+            if !is_saved {
+                Self::explain_problem(title, &tabs, cx);
+                return;
+            }
+            if let Err(message) = (Environment::get(cx).trash)(&path) {
+                this.fail(title, &message, cx);
+                return;
+            }
+            for tab in &tabs {
+                let index = this.tabs().position(|open| open == tab);
+                if let Some(index) = index {
+                    this.close(index, cx);
+                }
+            }
+            this.files_changed(vec![path], cx);
+        });
+    }
+
+    /// Gives a file another name, and changes the links to it.
+    pub fn rename(&mut self, rename: Rename, window: &Window, cx: &mut Context<Self>) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        // Every document of the folder can have a new link that the plan does not contain.
+        let tabs = self.files_in(library.index().root(), cx);
+        after_save(tabs.clone(), window, cx, move |this, is_saved, _, cx| {
+            if is_saved {
+                this.rename_saved(library, rename, tabs, cx);
+            } else {
+                let title = format!("Stet cannot rename {}", format::name(&rename.from));
+                Self::explain_problem(title, &tabs, cx);
+            }
+        });
+    }
+
+    fn rename_saved(
+        &mut self,
+        library: Arc<Library>,
+        rename: Rename,
+        held: Vec<Entity<Tab>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Rename { from, to, .. } = rename;
+        let saved: Vec<PathBuf> = held
+            .iter()
+            .map(|tab| tab.read(cx).path().to_owned())
+            .collect();
+        for tab in &held {
+            tab.update(cx, Tab::hold);
+        }
+        let renaming = cx.background_spawn({
+            let (library, from, to) = (library.clone(), from.clone(), to.clone());
+            async move { rename_file(&library, &saved, &from, &to) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = renaming.await;
+            let _ = this.update(cx, |this, cx| {
+                let (is_moved, changed) = match &result {
+                    Ok(changed) => (true, changed.clone()),
+                    Err(failure) => (failure.is_moved, failure.changed.clone()),
+                };
+                if is_moved {
+                    this.kept.update(cx, |kept, cx| {
+                        kept.rename(&from, &to);
+                        cx.notify();
+                    });
+                    for tab in this.tabs() {
+                        tab.update(cx, |tab, cx| tab.moved(&from, &to, cx));
+                    }
+                    this.save_session(cx);
+                }
+                for tab in held {
+                    tab.update(cx, Tab::release);
+                }
+                this.show_index(&library, cx);
+                this.files_changed([vec![from.clone(), to], changed].concat(), cx);
+                if let Err(failure) = result {
+                    let title = format!("Stet cannot rename {}", format::name(&from));
+                    this.fail(title, &failure, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Returns the open documents in a folder, or the open document of a file. A draft is
+    /// not a file of the user.
+    fn files_in(&self, path: &Path, cx: &App) -> Vec<Entity<Tab>> {
+        self.tabs()
+            .filter(|tab| {
+                let tab = tab.read(cx);
+                !tab.is_draft() && tab.path().starts_with(path)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Explains why the app cannot save one of the documents before a command.
+    fn explain_problem(title: String, tabs: &[Entity<Tab>], cx: &mut Context<Self>) {
+        let problem = tabs.iter().find_map(|tab| tab.read(cx).problem(cx));
+        cx.emit(WorkspaceEvent::Failed {
+            title: title.into(),
+            message: problem.unwrap_or_default(),
+        });
+    }
+
+    fn fail(
+        &self,
+        title: impl Into<SharedString>,
+        error: &dyn std::fmt::Display,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(WorkspaceEvent::Failed {
+            title: title.into(),
+            message: error.to_string().into(),
+        });
+        cx.notify();
+    }
+
+    /// Saves the open documents for the next start of the app.
+    ///
+    /// The saved list does not change before its documents are open. If the app did not
+    /// open them, the list stays until the user opens a document.
+    pub fn save_session(&self, cx: &mut Context<Self>) {
+        if self.is_restoring || (self.skipped.is_some() && self.tabs.is_empty()) {
+            return;
+        }
+        let tabs = self
+            .tabs()
+            .map(|tab| {
+                let tab = tab.read(cx);
+                SavedTab {
+                    path: tab.path().to_owned(),
+                    is_draft: tab.is_draft(),
+                    position: tab.editor().read(cx).document().selection().head,
+                }
+            })
+            .collect();
+        let (active, has_folder) = (self.active, self.folder.is_some());
+        Settings::update(cx, |values| {
+            values.tabs = tabs;
+            values.active_tab = active;
+            values.has_folder = has_folder;
+        });
+    }
+
+    /// Opens the folder and the documents of the last session. A file that is gone does
+    /// not open again.
+    ///
+    /// If the documents ended the last start, the app opens nothing and sends
+    /// [`WorkspaceEvent::RestoreSkipped`].
+    pub fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = Session::last(cx);
+        if !RestoreMark::take(&Environment::get(cx).restore_mark()) {
+            self.open_session(session, window, cx);
+            return;
+        }
+        self.skipped = Some(session);
+        cx.spawn(async move |this, cx| {
+            // The window cannot show a message before it exists.
+            let _ = this.update(cx, |_, cx| cx.emit(WorkspaceEvent::RestoreSkipped));
+        })
+        .detach();
+    }
+
+    /// Opens the documents that the app did not open at the start.
+    pub fn open_skipped_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = self.skipped.take() {
+            self.open_session(session, window, cx);
+        }
+    }
+
+    fn open_session(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
+        let mark = RestoreMark::set(Environment::get(cx).restore_mark());
+        self.is_restoring = true;
+        if let Some(folder) = session.folder.clone() {
+            self.open_folder(folder, cx);
+        }
+        let active = session.active.clone();
+        let reading = cx.background_spawn(async move { session.read() });
+        self.restore = cx.spawn_in(window, async move |this, cx| {
+            let documents = reading.await;
+            // The window can be closed.
+            let _ = this.update_in(cx, |this, window, cx| {
+                for (saved, contents) in documents {
+                    match contents {
+                        Ok(contents) => this.restore_tab(contents, saved, window, cx),
+                        Err(error) => {
+                            let name = format::name(&saved.path);
+                            this.fail(format!("Stet cannot open {name}"), &error, cx);
+                        }
+                    }
+                }
+                this.is_restoring = false;
+                if let Some(index) = active.and_then(|path| this.tab_of(&path, cx)) {
+                    this.activate(index, cx);
+                }
+                this.save_session(cx);
+            });
+            loop {
+                cx.background_executor().timer(RESTORE_TIME).await;
+                if !this
+                    .read_with(cx, |this, _| this.is_reading)
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+            drop(mark);
+        });
+    }
+
+    /// Removes the mark before the app ends in the normal way.
+    pub fn end_session(&mut self, cx: &App) {
+        self.restore = Task::ready(());
+        // GPUI drops the ended task later, and macOS can end the process before that.
+        RestoreMark::take(&Environment::get(cx).restore_mark());
+    }
+
+    fn restore_tab(
+        &mut self,
+        contents: Contents,
+        saved: SavedTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab_of(&saved.path, cx).is_some() {
+            return;
+        }
+        let location = if saved.is_draft {
+            Location::Draft {
+                name: format::stem(&saved.path).into(),
+                path: saved.path.clone(),
+                folder: self.folder.clone(),
+            }
+        } else {
+            Location::File(saved.path.clone())
+        };
+        self.add(location, contents, true, window, cx);
+        self.show_target(Target::Range(saved.position..saved.position), window, cx);
+        if !saved.is_draft {
+            self.follow_file(&saved.path, cx);
+        }
+    }
+}
+
+/// Returns the address for another app, or `None` when it can start a program.
+pub fn address(url: &str) -> Option<String> {
+    // macOS cannot open an address without its kind, such as `//example.com`.
+    export::safe_url(url).filter(|url| !url.starts_with("//"))
+}
+
+/// Returns a path without symbolic links, as the index and macOS report it. The file can
+/// be new.
+fn resolved(path: PathBuf) -> PathBuf {
+    let resolved = path.canonicalize().ok().or_else(|| {
+        let folder = path.parent()?.canonicalize().ok()?;
+        Some(folder.join(path.file_name()?))
+    });
+    resolved.unwrap_or(path)
+}
+
+/// Renames a file, and changes the links to it. `saved` are the files that the app wrote
+/// after the last update of the library.
+fn rename_file(
+    library: &Library,
+    saved: &[PathBuf],
+    from: &Path,
+    to: &Path,
+) -> Result<Vec<PathBuf>, RenameFailure> {
+    let control = Control::default();
+    let plan = library
+        .update(saved, &control)
+        .and_then(|_| library.index().rename(from, to, &control));
+    plan.map_err(|error| RenameFailure {
+        is_moved: false,
+        changed: Vec::new(),
+        error,
+    })?
+    .apply()
+}
+
+fn draft_file(number: usize) -> String {
+    format!("{}.md", draft_name(number))
+}
+
+fn draft_name(number: usize) -> String {
+    if number < 2 {
+        "Untitled".to_owned()
+    } else {
+        format!("Untitled {number}")
+    }
+}

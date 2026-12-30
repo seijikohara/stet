@@ -1,0 +1,283 @@
+//! The index of a folder with Markdown files.
+//!
+//! The functions read the disk or many files, so call them in the background.
+//!
+//! 1. Open a folder or one file with [`Library::open`].
+//! 2. Take the current [`Index`] with [`Library::index`]. The index never changes, so
+//!    the UI can keep it while a background thread updates the library.
+//! 3. Pass the changed paths of the file system events to [`Library::update`], and take
+//!    the new index when the function returns `true`.
+//! 4. Read [`Index::files`], and call [`Index::search`], [`Index::find_files`],
+//!    [`Index::backlinks`], or [`Index::broken_links`].
+//! 5. For text that is not on the disk yet, make a [`Page`], and pass it to
+//!    [`Index::broken_links_in`].
+//! 6. Before the user renames a file, call [`Index::rename`], show the edits, and call
+//!    [`Rename::apply`]. Save the open documents first.
+//!
+//! All paths are absolute. [`Index::root`] has no symbolic links, so its paths can
+//! differ from the path that the user chose.
+//!
+//! ```
+//! use stet_core::{
+//!     Control,
+//!     library::{Library, SearchQuery},
+//! };
+//!
+//! # let folder = tempfile::tempdir().unwrap();
+//! # let folder = folder.path();
+//! std::fs::write(folder.join("a.md"), "# Title\n\nSee [b](b.md#usage).\n").unwrap();
+//! std::fs::write(folder.join("b.md"), "## Usage\n").unwrap();
+//!
+//! let control = Control::default();
+//! let library = Library::open(folder, &control)?;
+//! let index = library.index();
+//! assert_eq!(index.files()[0].title(), "Title");
+//! assert_eq!(index.broken_links(&control)?, []);
+//!
+//! let query = SearchQuery { text: "usage".into(), ..SearchQuery::default() };
+//! assert_eq!(index.search(&query, 100, &control)?.files.len(), 2);
+//!
+//! let b = index.root().join("b.md");
+//! let edits = index.rename(&b, &index.root().join("c d.md"), &control)?.edits;
+//! assert_eq!(edits[0].replacements[0].text, "c%20d.md#usage");
+//! # Ok::<(), stet_core::Error>(())
+//! ```
+
+mod broken;
+mod destination;
+mod excerpt;
+mod finder;
+mod front_matter;
+mod index;
+mod page;
+mod rename;
+mod resolve;
+mod scan;
+mod search;
+#[cfg(test)]
+mod testing;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError, RwLock},
+};
+
+pub use self::{
+    broken::{BrokenLink, BrokenReason},
+    excerpt::Excerpt,
+    finder::FoundFile,
+    index::{Backlink, File, FileKind, Index, Problem, TagCount},
+    page::{Heading, Page, PageLink, Tag, headings},
+    rename::{FileEdit, Rename, RenameFailure},
+    resolve::Destination,
+    search::{FileMatches, Pattern, SearchQuery, SearchResults},
+};
+use crate::{Control, Error};
+
+/// A folder or one file that the user opened.
+///
+/// Many threads can use the library. The readers do not wait for an update.
+#[derive(Debug)]
+pub struct Library {
+    index: RwLock<Arc<Index>>,
+    /// Only one thread updates the index at a time.
+    update: Mutex<()>,
+}
+
+impl Library {
+    /// Reads a folder. When `path` is a file, the library contains only the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Read`] when the path does not exist, and [`Error::Canceled`]
+    /// after a cancellation. [`Index::problems`] lists the files that the operating
+    /// system cannot read.
+    pub fn open(path: &Path, control: &Control) -> Result<Self, Error> {
+        Ok(Self {
+            index: RwLock::new(Arc::new(Index::read(path, control)?)),
+            update: Mutex::default(),
+        })
+    }
+
+    /// Returns the current index.
+    pub fn index(&self) -> Arc<Index> {
+        Arc::clone(&self.index.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Reads the changed files and folders again, and returns whether the index
+    /// changed.
+    ///
+    /// A path can be new, changed, or gone. The path of a folder stands for all its
+    /// files, and [`Index::root`] stands for everything. The function ignores the paths
+    /// outside the folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Read`] when the opened folder is gone, and
+    /// [`Error::Canceled`] after a cancellation. The index then stays the same.
+    pub fn update(&self, changed: &[PathBuf], control: &Control) -> Result<bool, Error> {
+        let _guard = self.update.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = self.index();
+        let new = old.updated(changed, control)?;
+        let is_changed = new != *old;
+        if is_changed {
+            *self.index.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(new);
+        }
+        Ok(is_changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, os::unix::fs::symlink, thread};
+
+    use super::{testing::Folder, *};
+
+    #[test]
+    fn a_reader_does_not_wait_for_an_update() {
+        fn assert_shared<T: Send + Sync>() {}
+        assert_shared::<Library>();
+        assert_shared::<Index>();
+
+        let folder = Folder::new(&[("a.md", "one")]);
+        let library = folder.open();
+        let _guard = library.update.lock().unwrap();
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| library.index().files().len());
+            assert_eq!(reader.join().unwrap(), 1);
+        });
+    }
+
+    #[test]
+    fn an_old_index_does_not_change() {
+        let folder = Folder::new(&[("a.md", "# One")]);
+        let library = folder.open();
+        let old = library.index();
+        folder.write("a.md", "# Two");
+        assert!(folder.update(&library, &["a.md"]));
+        assert_eq!(old.files()[0].title(), "One");
+        assert_eq!(library.index().files()[0].title(), "Two");
+        // The second event for the same change has no effect.
+        assert!(!folder.update(&library, &["a.md"]));
+    }
+
+    #[test]
+    fn every_update_has_the_same_result_as_a_new_index() {
+        let folder = Folder::new(&[
+            ("a.md", "# A"),
+            ("b/c.md", "# C"),
+            ("b/d/e.md", "# E"),
+            ("b/x.png", ""),
+        ]);
+        let library = folder.open();
+        let check = |changed: &[&str]| {
+            assert!(folder.update(&library, changed), "{changed:?}");
+            assert_eq!(*library.index(), *folder.open().index(), "{changed:?}");
+        };
+
+        folder.write("new/deep/f.md", "# F");
+        check(&["new"]);
+        folder.write("new/deep/g.md", "# G");
+        check(&["new/deep/g.md"]);
+        fs::remove_file(folder.path("a.md")).unwrap();
+        check(&["a.md"]);
+        fs::rename(folder.path("b"), folder.path("moved")).unwrap();
+        check(&["b", "moved"]);
+        assert_eq!(folder.names(&library)[0], "moved/c.md");
+        fs::remove_dir_all(folder.path("moved/d")).unwrap();
+        check(&["moved/d"]);
+        folder.write(".gitignore", "new/\n");
+        check(&[".gitignore"]);
+        assert_eq!(folder.names(&library), ["moved/c.md", "moved/x.png"]);
+        folder.write("new/deep/g.md", "# Ignored");
+        assert!(!folder.update(&library, &["new/deep/g.md"]));
+        fs::remove_file(folder.path(".gitignore")).unwrap();
+        check(&[".gitignore"]);
+        // A file replaces a folder.
+        fs::remove_dir_all(folder.path("new")).unwrap();
+        folder.write("new", "text");
+        check(&["new"]);
+        folder.write("late/h.md", "# H");
+        fs::create_dir(folder.path("empty")).unwrap();
+        let root = library.index().root().to_owned();
+        assert!(library.update(&[root], &Control::default()).unwrap());
+        assert_eq!(*library.index(), *folder.open().index());
+    }
+
+    #[test]
+    fn ignores_the_events_of_other_files() {
+        let folder = Folder::new(&[("a.md", "")]);
+        let library = folder.open();
+        folder.write(".stet-Ab12", "temporary");
+        folder.write(".git/index", "");
+        assert!(!folder.update(&library, &[".stet-Ab12", ".git/index", ".git"]));
+        assert!(!library.update(&["/".into()], &Control::default()).unwrap());
+        assert_eq!(folder.names(&library), ["a.md"]);
+    }
+
+    #[test]
+    fn accepts_paths_through_a_symbolic_link() {
+        let folder = Folder::new(&[("real/a.md", "one")]);
+        let link = folder.path("link");
+        symlink("real", &link).unwrap();
+        let library = Library::open(&link, &Control::default()).unwrap();
+        assert!(library.index().root().ends_with("real"));
+        folder.write("real/a.md", "# Two");
+        let changed = [link.join("a.md")];
+        assert!(library.update(&changed, &Control::default()).unwrap());
+        assert_eq!(library.index().files()[0].title(), "Two");
+    }
+
+    #[test]
+    fn one_file_has_the_same_functions() {
+        let folder = Folder::new(&[
+            ("a.md", "# A\n\n[b](b.md) [[b]] [gone](c.md) [self](#a)"),
+            ("b.md", "[a](a.md)"),
+        ]);
+        let path = folder.path("a.md");
+        let library = Library::open(&path, &Control::default()).unwrap();
+        let index = library.index();
+        assert_eq!(folder.names(&library), ["a.md"]);
+        assert_eq!(
+            index
+                .backlinks(&index.files()[0].path, &Control::default())
+                .unwrap(),
+            []
+        );
+        let broken = index.broken_links(&Control::default()).unwrap();
+        assert_eq!(broken.len(), 1);
+        assert_eq!(broken[0].link.target, "c.md");
+
+        folder.write("other.md", "");
+        assert!(!folder.update(&library, &["other.md"]));
+        folder.write("a.md", "# B");
+        assert!(folder.update(&library, &["a.md"]));
+        assert_eq!(library.index().files()[0].title(), "B");
+        fs::remove_file(&path).unwrap();
+        assert!(folder.update(&library, &["a.md"]));
+        assert_eq!(library.index().files(), []);
+    }
+
+    #[test]
+    fn reports_a_missing_folder_and_a_cancellation() {
+        let folder = Folder::new(&[("a/b.md", "")]);
+        let control = Control::default();
+        assert!(matches!(
+            Library::open(&folder.path("none"), &control),
+            Err(Error::Read { .. })
+        ));
+        let library = Library::open(&folder.path("a"), &control).unwrap();
+        fs::remove_dir_all(folder.path("a")).unwrap();
+        let root = library.index().root().to_owned();
+        assert!(matches!(
+            library.update(&[root], &control),
+            Err(Error::Read { .. })
+        ));
+        assert_eq!(library.index().files().len(), 1);
+        control.cancel();
+        assert!(matches!(
+            Library::open(&folder.path(""), &control),
+            Err(Error::Canceled)
+        ));
+    }
+}
