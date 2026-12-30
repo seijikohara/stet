@@ -1,0 +1,25 @@
+[package]
+name = "stet_editor"
+description = "The view that shows the finished form of a Markdown document while the user edits it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+icu_segmenter.workspace = true
+log.workspace = true
+stet_core.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+image.workspace = true
+tempfile.workspace = true
