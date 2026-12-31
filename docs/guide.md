@@ -201,6 +201,7 @@ Stet lists the first 1,000 lines. It searches the saved files, so it does not fi
 - **Limit of the undo:** Stet can undo only the last replacement in the folder or the last rename, until Stet quits.
 - **All matches:** Stet replaces all matches in the selected documents, also after the first 1,000 lines.
 - **Later changes:** If a file changed after the search, Stet keeps the file and names it in the message. The undo follows the same rule.
+- **Unclear encoding:** Stet does not change a file that can have several [encodings](#encodings), and it names the file in the message. To include the file, convert it to UTF-8.
 - **Unsaved changes:** In an open document with unsaved changes, Stet changes only the text in the editor. The next save writes the file.
 - **Empty field:** If the field is empty, click **Replace** to remove the matches. <kbd>Return</kbd> then has no effect.
 - **Regular expressions:** The new text can use [groups](#replace-text-in-the-document).
@@ -418,7 +419,7 @@ Stet finds the encoding of a file, and it keeps the encoding when it saves. The 
 | UTF-16 LE, UTF-16 BE | The file starts with a byte order mark. |
 | Shift_JIS, EUC-JP | The bytes stay the same when Stet writes the unchanged text again. |
 
-- **Unclear encoding:** If the bytes do not decide the encoding, Stet shows the text in each possible encoding. Click **Open as …** next to the correct text.
+- **Unclear encoding:** If the bytes do not decide the encoding, Stet shows the text in each possible encoding, with the more likely one first. Click **Open as …** next to the correct text.
 - **Missing character:** Shift_JIS and EUC-JP do not have all characters, such as emoji. Stet then does not save the document, and a message names the first missing character. Click **Convert to UTF-8**, or remove the character.
 - **Conversion:** To convert a document at any time, select **File** > **Convert to UTF-8**. The line breaks stay the same. You cannot undo the conversion.
 

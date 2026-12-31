@@ -5,7 +5,7 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 use super::{Excerpt, FileChange, Index, Pattern, SearchQuery, change::new_ranges, excerpt};
 use crate::{
     Control, Error,
-    document::{Contents, Document, Edit, Replacement, Selection},
+    document::{Contents, Document, Edit, Encoding, Replacement, Selection},
     parallel,
 };
 
@@ -64,6 +64,33 @@ impl Index {
         })?;
         Ok(files.into_iter().flatten().collect())
     }
+
+    /// Returns the files that can contain a match, but whose bytes do not decide their
+    /// encoding. [`Index::replace`] ignores the files, because a new text in the wrong
+    /// encoding damages them.
+    ///
+    /// # Errors
+    ///
+    /// The errors are the same as for [`Index::replace`].
+    pub fn uncertain_matches(
+        &self,
+        query: &SearchQuery,
+        control: &Control,
+    ) -> Result<Vec<Arc<Path>>, Error> {
+        let pattern = Pattern::new(query)?;
+        let files = parallel::map(self.problems(), control, |problem| {
+            let Err(Error::UncertainEncoding(encodings)) = Contents::read(&problem.path) else {
+                return None;
+            };
+            let has_match = |encoding: &Encoding| {
+                Contents::read_as(&problem.path, Some(*encoding))
+                    .is_ok_and(|contents| pattern.matches(contents.text()).next().is_some())
+            };
+            let is_found = encodings.iter().any(has_match);
+            is_found.then(|| Arc::clone(&problem.path))
+        })?;
+        Ok(files.into_iter().flatten().collect())
+    }
 }
 
 impl FileReplacement {
@@ -111,8 +138,18 @@ fn replaced(text: &str, replacements: &[Replacement]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
-    use crate::library::testing::Folder;
+    use crate::{document::Format, library::testing::Folder};
+
+    fn shift_jis(text: &str) -> Vec<u8> {
+        let format = Format {
+            encoding: Encoding::ShiftJis,
+            ..Format::default()
+        };
+        Contents::new(text, format).to_bytes().unwrap()
+    }
 
     fn query(text: &str) -> SearchQuery {
         SearchQuery {
@@ -204,6 +241,38 @@ mod tests {
         document.apply(&change.undo_edit(&document).unwrap());
         assert_eq!(document.text(), "job\njob");
         assert_eq!(folder.read("a.md"), "job");
+    }
+
+    #[test]
+    fn a_file_with_two_possible_encodings_stays() {
+        let folder = Folder::new(&[("a.md", "job")]);
+        for (name, text) in [("b.md", "job ｶﾀｶﾅ､ｶﾀｶﾅ｡"), ("c.md", "no match ｱｲｳｴ")]
+        {
+            fs::write(folder.path(name), shift_jis(text)).unwrap();
+        }
+        // The bytes decide the encoding of the file.
+        fs::write(folder.path("d.md"), shift_jis("job です")).unwrap();
+        let files = plan(&folder, &query("job"), "作業");
+        let names: Vec<_> = files.iter().map(|file| file.path.file_name()).collect();
+        assert_eq!(names, [Some("a.md".as_ref()), Some("d.md".as_ref())]);
+        let index = folder.open().index();
+        let uncertain = |text: &str| {
+            let found = index.uncertain_matches(&query(text), &Control::default());
+            found.unwrap()
+        };
+        assert_eq!(uncertain("job"), [Arc::from(folder.path("b.md"))]);
+        assert_eq!(uncertain("ｶﾀｶﾅ"), [Arc::from(folder.path("b.md"))]);
+        assert_eq!(uncertain("no job"), []);
+    }
+
+    #[test]
+    fn a_file_that_becomes_uncertain_after_the_search_stays() {
+        let folder = Folder::new(&[("a.md", "job")]);
+        let files = plan(&folder, &query("job"), "作業");
+        let bytes = shift_jis("job ｶﾀｶﾅ､ｶﾀｶﾅ｡");
+        fs::write(folder.path("a.md"), &bytes).unwrap();
+        assert!(matches!(files[0].apply(), Err(Error::UncertainEncoding(_))));
+        assert_eq!(fs::read(folder.path("a.md")).unwrap(), bytes);
     }
 
     #[test]

@@ -112,9 +112,9 @@ impl Encoding {
 
 /// Finds the encoding of a file, and returns its text.
 ///
-/// `known` is the encoding that the file had before. The function uses it when the bytes
-/// do not decide the question. Without it, the function returns
-/// [`Error::UncertainEncoding`].
+/// `known` is the encoding that the user selected, or the one that the file had before. If
+/// both Japanese encodings can read the bytes, `known` decides. Without it, the function
+/// returns [`Error::UncertainEncoding`] with the more likely encoding first.
 pub(super) fn decode(bytes: Vec<u8>, known: Option<Encoding>) -> Result<Decoded, Error> {
     let marked = |encoding: Encoding| {
         let text = encoding.decode(&bytes[encoding.mark().len()..]);
@@ -159,7 +159,8 @@ pub(super) fn decode(bytes: Vec<u8>, known: Option<Encoding>) -> Result<Decoded,
     })
 }
 
-/// Finds the Japanese encoding of a file.
+/// Finds the Japanese encoding of a file. The bytes alone decide only if one encoding can
+/// read them.
 fn japanese(bytes: &[u8], known: Option<Encoding>) -> Result<(Encoding, String), Error> {
     let mut texts = JAPANESE
         .into_iter()
@@ -174,28 +175,39 @@ fn japanese(bytes: &[u8], known: Option<Encoding>) -> Result<(Encoding, String),
             is_text.then(|| (encoding, text.into_owned()))
         })
         .collect::<Vec<_>>();
-    let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
-    detector.feed(bytes, true);
-    let guess = detector.guess(None, Utf8Detection::Deny);
-    let is_only = texts.len() == 1;
-    // Other encodings, such as the ones for Chinese and Korean, share the valid bytes. The
-    // bytes of the kana in Shift_JIS are not valid in EUC-JP.
-    let is_certain = |(encoding, text): &(Encoding, String)| {
-        let has_kana = text.contains(|sign| KANA.contains(&sign));
-        *encoding == Encoding::ShiftJis && has_kana
-            || encoding.codec() == Some(guess) && (is_only || has_kana)
-    };
-    let found = texts.iter().position(is_certain).or_else(|| {
-        let known = known?;
-        texts.iter().position(|(encoding, _)| *encoding == known)
+    let has_kana = |text: &str| text.contains(|sign| KANA.contains(&sign));
+    let known = texts
+        .iter()
+        .position(|(encoding, _)| Some(*encoding) == known);
+    let found = known.or_else(|| match texts.as_slice() {
+        [(encoding, text)] => {
+            // Other encodings, such as the ones for Chinese and Korean, share the valid
+            // bytes.
+            let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+            detector.feed(bytes, true);
+            let guess = detector.guess(None, Utf8Detection::Deny);
+            let is_certain = *encoding == Encoding::ShiftJis && has_kana(text)
+                || encoding.codec() == Some(guess);
+            is_certain.then_some(0)
+        }
+        _ => None,
     });
-    match found {
-        Some(index) => Ok(texts.swap_remove(index)),
-        None if texts.is_empty() => Err(Error::UnknownEncoding),
-        None => Err(Error::UncertainEncoding(
-            texts.into_iter().map(|(encoding, _)| encoding).collect(),
-        )),
+    if let Some(index) = found {
+        return Ok(texts.swap_remove(index));
     }
+    if texts.is_empty() {
+        return Err(Error::UnknownEncoding);
+    }
+    // The half-width katakana of Shift_JIS are full-width characters in EUC-JP. A Japanese
+    // sentence contains kana, so the version with kana is the first choice.
+    if let [_, (Encoding::EucJp, text)] = texts.as_slice()
+        && has_kana(text)
+    {
+        texts.reverse();
+    }
+    Err(Error::UncertainEncoding(
+        texts.into_iter().map(|(encoding, _)| encoding).collect(),
+    ))
 }
 
 #[cfg(test)]
@@ -254,7 +266,7 @@ mod tests {
         let Err(Error::UncertainEncoding(choices)) = decode(bytes.clone(), None) else {
             panic!("the bytes have two meanings");
         };
-        assert_eq!(choices, JAPANESE);
+        assert_eq!(choices, [Encoding::EucJp, Encoding::ShiftJis]);
         for (known, text) in [(Encoding::EucJp, "あ"), (Encoding::ShiftJis, "､｢")] {
             let decoded = decode(bytes.clone(), Some(known)).unwrap();
             assert_eq!((decoded.text.as_str(), decoded.encoding), (text, known));
@@ -266,6 +278,28 @@ mod tests {
         ] {
             let result = decode(bytes.into_owned(), None);
             assert!(matches!(result, Err(Error::UncertainEncoding(_))));
+        }
+    }
+
+    #[test]
+    fn text_in_two_encodings_needs_the_user() {
+        // In EUC-JP, the half-width katakana of Shift_JIS are other characters.
+        for (text, choices) in [
+            ("job ｶﾀｶﾅ､ｶﾀｶﾅ｡", [Encoding::EucJp, Encoding::ShiftJis]),
+            ("･ｱｲｳ\n･ｶｷｸ\n", [Encoding::EucJp, Encoding::ShiftJis]),
+            // The characters in EUC-JP are only kanji.
+            ("ｱｲｳｴ", [Encoding::ShiftJis, Encoding::EucJp]),
+        ] {
+            let bytes = encoded(text, Encoding::ShiftJis);
+            let Err(Error::UncertainEncoding(found)) = decode(bytes.clone(), None) else {
+                panic!("the bytes have two meanings: {text}");
+            };
+            assert_eq!(found, choices, "{text}");
+            let decoded = decode(bytes, Some(Encoding::ShiftJis)).unwrap();
+            assert_eq!(
+                (decoded.text.as_str(), decoded.encoding),
+                (text, Encoding::ShiftJis)
+            );
         }
     }
 

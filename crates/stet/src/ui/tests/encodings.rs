@@ -5,8 +5,10 @@ use stet_core::document::{Contents, Encoding, Format};
 use super::*;
 
 const NOTE: &str = "これはメモです。\n";
+/// The bytes in Shift_JIS are also valid in EUC-JP.
+pub(super) const HALF_WIDTH: &str = "job ｶﾀｶﾅ､ｶﾀｶﾅ｡\n";
 
-fn encoded(text: &str, encoding: Encoding) -> Vec<u8> {
+pub(super) fn encoded(text: &str, encoding: Encoding) -> Vec<u8> {
     let format = Format {
         encoding,
         line_ending: LineEnding::CrLf,
@@ -114,7 +116,7 @@ fn a_conversion_during_a_save_stays(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_user_selects_an_uncertain_encoding(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("z.md", "")]);
-    // The bytes are `あ` in EUC-JP, and `､｢` in Shift_JIS.
+    // The bytes are `､｢` in Shift_JIS, and `あ` in EUC-JP. The version with kana is first.
     let bytes = encoded("あ", Encoding::EucJp);
     scene.open_bytes("a.md", &bytes);
     assert!(scene.asks());
@@ -122,7 +124,7 @@ fn the_user_selects_an_uncertain_encoding(cx: &mut TestAppContext) {
     scene.click("cancel");
     assert!(!scene.asks() && scene.names().is_empty());
     scene.open_bytes("a.md", &bytes);
-    scene.click(("encoding", 1_usize));
+    scene.click(("encoding", 0_usize));
     assert!(!scene.asks());
     assert_eq!(scene.text(), "あ");
     scene.input("い");
@@ -154,5 +156,22 @@ fn the_folder_contains_the_text_of_another_encoding(cx: &mut TestAppContext) {
     rename(&from.with_file_name("c.md"));
     assert!(!scene.path("😀.md").exists());
     let expected = encoded(&note.replace("b.md", "c.md"), Encoding::ShiftJis);
+    assert_eq!(scene.bytes("a.md"), expected);
+}
+
+#[gpui_kit::test]
+fn half_width_katakana_do_not_become_kanji(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    scene.open_bytes("a.md", &encoded(HALF_WIDTH, Encoding::ShiftJis));
+    assert!(scene.asks());
+    scene.click(("encoding", 1_usize));
+    assert_eq!(scene.text(), HALF_WIDTH);
+    // The selected encoding stays, although EUC-JP can also read the file.
+    let twice = HALF_WIDTH.repeat(2);
+    fs::write(scene.path("a.md"), encoded(&twice, Encoding::ShiftJis)).unwrap();
+    scene.press("cmd-r");
+    assert_eq!(scene.text(), twice);
+    scene.input("は");
+    let expected = encoded(&format!("は{twice}"), Encoding::ShiftJis);
     assert_eq!(scene.bytes("a.md"), expected);
 }

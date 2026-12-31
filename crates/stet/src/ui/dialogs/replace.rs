@@ -308,8 +308,9 @@ pub fn open(workspace: &Entity<Workspace>, query: SearchQuery, window: &mut Wind
             if files.is_empty() {
                 return false;
             }
+            let query = form.query.clone();
             form.workspace.update(cx, |workspace, cx| {
-                workspace.replace_in_folder(files, window, cx);
+                workspace.replace_in_folder(files, query, window, cx);
             });
             true
         })

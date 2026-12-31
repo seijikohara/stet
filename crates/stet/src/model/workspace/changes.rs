@@ -1,15 +1,11 @@
 //! The commands that change many files, and their common undo.
 
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Window};
 use stet_core::{
-    Error,
-    library::{FileChange, FileReplacement, Renamed},
+    Control, Error,
+    library::{FileChange, FileReplacement, Index, Renamed, SearchQuery},
 };
 
 use super::{Workspace, WorkspaceEvent};
@@ -17,6 +13,14 @@ use crate::{format, model::Tab};
 
 /// A message names this number of files that the app skipped.
 const SKIPPED_LIMIT: usize = 3;
+/// The reason for a file whose text differs from the text of the search.
+const CHANGED_AFTER_SEARCH: &str = "changed after the search";
+/// The reason for a file whose text differs from the text after the replacement.
+const CHANGED_LATER: &str = "has later changes";
+/// The reason for a file that a replacement could damage. The folder does not contain the
+/// text of the file, also when the user selected an encoding for the open document.
+const UNCERTAIN_ENCODING: &str =
+    "can have several encodings. Open the file, and convert it to UTF-8";
 
 /// A command that [`Workspace::undo_changes`] can take back.
 #[derive(Debug)]
@@ -34,11 +38,17 @@ struct Outcome {
 }
 
 impl Outcome {
-    fn add(&mut self, path: &Path, result: Result<FileChange, Error>, reason: &str) {
-        match result {
-            Ok(change) => self.changes.push(change),
-            Err(Error::ChangedOnDisk(_)) => self.skip(path, reason),
-            Err(error) => self.skipped.push(error.to_string()),
+    /// Explains why the app did not change a file. `reason` is for a file with other text.
+    fn explain(&mut self, path: &Path, error: &Error, reason: &str) {
+        match error {
+            Error::ChangedOnDisk(_) => self.skip(path, reason),
+            Error::UncertainEncoding(_) => self.skip(path, UNCERTAIN_ENCODING),
+            // The message does not contain the name of the file.
+            Error::UnknownEncoding => {
+                self.skipped
+                    .push(format!("{}: {error}", format::name(path)));
+            }
+            _ => self.skipped.push(error.to_string()),
         }
     }
 
@@ -68,8 +78,44 @@ impl Outcome {
     }
 }
 
-/// A file on the disk, and the operation that changes it.
-type Operation = Box<dyn FnOnce() -> Result<FileChange, Error> + Send>;
+/// A step of a command that works on the disk.
+enum Operation {
+    Replace(FileReplacement),
+    Restore(FileChange),
+    /// Finds the files that the replacement ignored because of their encoding.
+    FindUncertain(Arc<Index>, SearchQuery),
+}
+
+impl Operation {
+    /// Returns the file that the step changes.
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Replace(file) => Some(&file.path),
+            Self::Restore(change) => Some(&change.path),
+            Self::FindUncertain(..) => None,
+        }
+    }
+
+    fn run(self, outcome: &mut Outcome) {
+        match self {
+            Self::Replace(file) => match file.apply() {
+                Ok(change) => outcome.changes.push(change),
+                Err(error) => outcome.explain(&file.path, &error, CHANGED_AFTER_SEARCH),
+            },
+            Self::Restore(change) => match change.undo() {
+                Ok(()) => outcome.changes.push(change),
+                Err(error) => outcome.explain(&change.path, &error, CHANGED_LATER),
+            },
+            Self::FindUncertain(index, query) => {
+                // The same query already had results, so it has no error.
+                let files = index.uncertain_matches(&query, &Control::default());
+                for path in files.unwrap_or_default() {
+                    outcome.skip(&path, UNCERTAIN_ENCODING);
+                }
+            }
+        }
+    }
+}
 
 impl Workspace {
     /// Returns the text of the documents that differ from their files.
@@ -88,15 +134,15 @@ impl Workspace {
         self.last_change.is_some()
     }
 
-    /// Replaces text in the files that the user selected. A document with unsaved text
-    /// changes only in its editor.
+    /// Replaces the matches of `query` in the files that the user selected. A document with
+    /// unsaved text changes only in its editor.
     pub fn replace_in_folder(
         &mut self,
         files: Vec<FileReplacement>,
+        query: SearchQuery,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        const REASON: &str = "changed after the search";
         let counts: HashMap<_, _> = files
             .iter()
             .map(|file| (file.path.to_path_buf(), file.replacements.len()))
@@ -105,8 +151,7 @@ impl Workspace {
         let mut operations = Vec::new();
         for file in files {
             let Some(tab) = self.unsaved_tab(&file.path, cx) else {
-                let path = file.path.to_path_buf();
-                operations.push((path, Box::new(move || file.apply()) as Operation));
+                operations.push(Operation::Replace(file));
                 continue;
             };
             match file.edit(tab.read(cx).editor().read(cx).document()) {
@@ -114,10 +159,13 @@ impl Workspace {
                     tab.update(cx, |tab, cx| tab.apply(edit, window, cx));
                     outcome.changes.push(change);
                 }
-                None => outcome.skip(&file.path, REASON),
+                None => outcome.skip(&file.path, CHANGED_AFTER_SEARCH),
             }
         }
-        self.change_files(operations, outcome, REASON, cx, move |this, outcome, cx| {
+        if let Some(index) = self.index.clone() {
+            operations.push(Operation::FindUncertain(index, query));
+        }
+        self.change_files(operations, outcome, cx, move |this, outcome, cx| {
             let count = outcome.changes.iter().map(|change| counts[&change.path]);
             let title = if outcome.changes.is_empty() {
                 "Stet replaced nothing".to_owned()
@@ -155,14 +203,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        const REASON: &str = "has later changes";
         let mut outcome = Outcome::default();
         let mut operations = Vec::new();
         for change in changes {
             let Some(tab) = self.unsaved_tab(&change.path, cx) else {
-                let path = change.path.clone();
-                let undo = move || change.undo().map(|()| change);
-                operations.push((path, Box::new(undo) as Operation));
+                operations.push(Operation::Restore(change));
                 continue;
             };
             match change.undo_edit(tab.read(cx).editor().read(cx).document()) {
@@ -170,10 +215,10 @@ impl Workspace {
                     tab.update(cx, |tab, cx| tab.apply(edit, window, cx));
                     outcome.changes.push(change);
                 }
-                None => outcome.skip(&change.path, REASON),
+                None => outcome.skip(&change.path, CHANGED_LATER),
             }
         }
-        self.change_files(operations, outcome, REASON, cx, |this, outcome, cx| {
+        self.change_files(operations, outcome, cx, |this, outcome, cx| {
             let title = if outcome.changes.is_empty() {
                 "Stet restored nothing".to_owned()
             } else {
@@ -194,21 +239,21 @@ impl Workspace {
     /// write their files at the same time.
     fn change_files(
         &self,
-        operations: Vec<(PathBuf, Operation)>,
+        operations: Vec<Operation>,
         mut outcome: Outcome,
-        reason: &'static str,
         cx: &mut Context<Self>,
         finish: impl FnOnce(&mut Self, Outcome, &mut Context<Self>) + 'static,
     ) {
-        let paths: Vec<_> = operations.iter().map(|(path, _)| path.clone()).collect();
+        let paths = operations.iter().filter_map(Operation::path);
+        let paths: Vec<_> = paths.map(Path::to_owned).collect();
         let is_changed = |tab: &&Entity<Tab>| paths.iter().any(|path| tab.read(cx).path() == path);
         let held: Vec<_> = self.tabs().filter(is_changed).cloned().collect();
         for tab in &held {
             tab.update(cx, Tab::hold);
         }
         let changing = cx.background_spawn(async move {
-            for (path, operation) in operations {
-                outcome.add(&path, operation(), reason);
+            for operation in operations {
+                operation.run(&mut outcome);
             }
             outcome
         });

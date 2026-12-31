@@ -1,8 +1,34 @@
 //! The replacement of text in all documents of the folder.
 
-use super::*;
+use std::{cell::RefCell, rc::Rc};
+
+use stet_core::document::Encoding;
+
+use super::{
+    encodings::{HALF_WIDTH, encoded},
+    *,
+};
+use crate::model::WorkspaceEvent;
 
 impl Scene<'_> {
+    /// Collects the messages about changed files from now on.
+    fn reports(&mut self) -> Rc<RefCell<Vec<String>>> {
+        let reports = Rc::<RefCell<Vec<String>>>::default();
+        let (collected, shell) = (Rc::clone(&reports), self.shell.clone());
+        self.cx.update(|cx| {
+            let workspace = shell.read(cx).workspace().clone();
+            cx.subscribe(&workspace, move |_, event, _| {
+                if let WorkspaceEvent::FilesChanged { title, explanation } = event {
+                    let explanation = explanation.clone().unwrap_or_default();
+                    let report = format!("{title}. {explanation}");
+                    collected.borrow_mut().push(report);
+                }
+            })
+            .detach();
+        });
+        reports
+    }
+
     /// Searches the folder, opens the dialog, and types the new text.
     fn prepare_replacement(&mut self, query: &str, new: &str) {
         self.press("shift-cmd-f");
@@ -115,4 +141,24 @@ fn the_return_key_does_not_remove_all_matches(cx: &mut TestAppContext) {
     assert_eq!(scene.read("b.md"), "The job.\n");
     scene.click("replace");
     assert_eq!(scene.read("b.md"), "The .\n");
+}
+
+#[gpui_kit::test]
+fn a_file_with_two_possible_encodings_stays(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &FILES);
+    let bytes = encoded(HALF_WIDTH, Encoding::ShiftJis);
+    fs::write(scene.path("kana.md"), &bytes).unwrap();
+    scene.press("cmd-r");
+    let reports = scene.reports();
+    scene.prepare_replacement("job", "作業");
+    scene.click("replace");
+    assert_eq!(fs::read(scene.path("kana.md")).unwrap(), bytes);
+    assert_eq!(scene.read("b.md"), "The 作業.\n");
+    assert_eq!(
+        reports.take(),
+        [
+            "Replaced 3 matches in 2 documents. Stet did not change 1 document. kana.md can have \
+             several encodings. Open the file, and convert it to UTF-8."
+        ]
+    );
 }
