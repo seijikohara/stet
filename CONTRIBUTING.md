@@ -3,7 +3,7 @@
 The document is for Rust developers who want to change Stet.
 
 - **Language:** Stet is a native macOS app, written in Rust.
-- **User interface:** [GPUI](https://gpui.rs) draws the window on the GPU.
+- **User interface:** [GPUI](https://gpui.rs) draws the window on the GPU. The controls come from [GPUI Kit](https://gpui-kit.com).
 - **Data:** The app keeps the settings as JSON in the user defaults of macOS. The drafts and the kept places are files in `~/Library/Application Support/Stet`.
 
 ## Build from source
@@ -135,6 +135,19 @@ The modules in the table contain the most important decisions:
 | `stet/src/model/analysis.rs` | Connects the Markdown blocks with the review |
 | `stet/src/model/spelling.rs` | Asks macOS only for the paragraphs that changed |
 | `stet/src/model/kept.rs` | Remembers the places that the user keeps |
+| `stet/src/ui/document.rs` | Shows the tabs of the documents, the text, and the marks in the margin |
+| `stet/src/ui/elements.rs` | Combines the controls of GPUI Kit for several parts of the window, and keeps the keyboard in the text after a click on a tab |
+
+### Parts without a control of GPUI Kit
+
+| Module | Reason |
+| --- | --- |
+| `stet_editor` | The view edits Markdown in its finished form, and marks findings in the text. |
+| `stet_editor/src/editor/toolbar.rs` | The commands above a selection have the colors and the font of the document. |
+| `stet/src/ui/list.rs` | A list shows the open item and the row of the keyboard at the same time. `List` and `Tree` have one selected row. |
+| `stet/src/ui/card.rs` | A card opens with a key next to a line of the text. `HoverCard` and `Popover` open next to a control. |
+| `stet/src/ui/state_band.rs` | A band contains buttons. `Alert` contains only text. |
+| `stet/src/ui/margin.rs` | The icons of GPUI Kit contain no signs of a proofreader. |
 
 ### Rules for a change
 

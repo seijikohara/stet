@@ -31,6 +31,18 @@ The guide is for people who installed Stet. For the installation, read the [READ
 - **Tabs:** Stet shows tabs when two or more documents are open.
 - **Next start:** Stet opens the last folder and its documents again. If the documents ended the last start, Stet [starts without them](#solve-a-problem).
 
+The table lists the actions for the tabs:
+
+| Goal | Action |
+| --- | --- |
+| Show a document | Click its tab, or press <kbd>⌃Tab</kbd> for the next document. |
+| Close a document | Click the cross in its tab, or click the tab with the middle button of the mouse. |
+| Close all other documents | Hold <kbd>⌃</kbd>, click the tab, and select **Close Others**. |
+| Move a tab | Drag the tab to its new position. |
+
+- **Unsaved changes:** A dot next to the name marks a document with unsaved changes.
+- **Many tabs:** If the window has no space for all tabs, scroll the tabs to the side. Stet always shows the tab of the open document after a switch.
+
 The bar at the bottom of the window describes the document:
 
 - **Length:** The bar shows the number of words and the reading time. For a text that is mostly Japanese, the bar shows characters instead of words.
@@ -559,7 +571,11 @@ macOS stops the logout in two cases:
 
 ## Change the settings
 
-To open the settings, press <kbd>⌘,</kbd>.
+To open the settings, press <kbd>⌘,</kbd>. A change has an effect at once.
+
+- **Pages:** Select a page in the list on the left. A click on a group below the page scrolls to the group.
+- **Search:** Type a word into the field above the list. Stet then shows only the settings that contain the word.
+- **Close:** Press <kbd>Esc</kbd>. If the search field contains text, the first <kbd>Esc</kbd> removes the text.
 
 | Page | Setting | Default | Effect |
 | --- | --- | --- | --- |
@@ -703,12 +719,16 @@ To search the commands, press <kbd>⌘K</kbd>.
 - **Selection:** To select text, hold <kbd>⇧</kbd> during a movement.
 - **Shortcuts of macOS:** The text shortcuts of macOS with <kbd>⌃</kbd> also work, such as <kbd>⌃A</kbd>, <kbd>⌃E</kbd>, <kbd>⌃K</kbd>, and <kbd>⌃Y</kbd>.
 
-### Pages and lists in the sidebar and in the panel
+### Tabs, pages, and lists
 
 | Action | Shortcut |
 | --- | --- |
 | Move to the next or the previous list, button, or group of choices | <kbd>Tab</kbd>, <kbd>⇧Tab</kbd> |
-| Select the next or the previous page, or the next or the previous filter of the findings | <kbd>→</kbd>, <kbd>←</kbd> |
+| Move to the next or the previous tab or page | <kbd>→</kbd>, <kbd>←</kbd> |
+| Move to the first or the last tab or page | <kbd>Home</kbd>, <kbd>End</kbd> |
+| Show the document of the tab, or show the page | <kbd>Return</kbd> or <kbd>Space</kbd> |
+| Close the document of the tab | <kbd>⌫</kbd> or <kbd>⌦</kbd> |
+| Select the next or the previous filter of the findings | <kbd>→</kbd>, <kbd>←</kbd> |
 | Select the next or the previous row | <kbd>↓</kbd>, <kbd>↑</kbd> |
 | Open or close a folder | <kbd>→</kbd>, <kbd>←</kbd> |
 | Open the selected row | <kbd>Return</kbd> or <kbd>Space</kbd> |
@@ -717,4 +737,5 @@ To search the commands, press <kbd>⌘K</kbd>.
 In a document, <kbd>Tab</kbd> changes the text. To leave the document with the keyboard:
 
 1. Press <kbd>⌘1</kbd>. If a folder is open, the shortcut moves to the sidebar.
-2. To go to the panel, press <kbd>⇧Tab</kbd>.
+2. To go to the tabs of the documents from the list of files, press <kbd>Tab</kbd>.
+3. To go to the panel, press <kbd>⇧Tab</kbd> until the panel has the keyboard.
