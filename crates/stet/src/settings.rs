@@ -89,7 +89,7 @@ pub struct SavedTab {
     /// The insertion point in bytes.
     pub position: usize,
     /// The encoding of the file that Stet last read or wrote. The document can have another
-    /// one for its next save. The value has no effect after a change of the file.
+    /// one for its next save. See [`KnownEncoding`] for the effect after a change of the file.
     #[serde(flatten, with = "SavedKnownEncoding")]
     pub known: KnownEncoding,
 }
@@ -109,7 +109,8 @@ pub struct SelectedEncoding {
 struct SavedKnownEncoding {
     #[serde(with = "SavedEncoding", default)]
     encoding: Encoding,
-    /// An older version of the app did not save the value. The encoding then has no effect.
+    /// An older version of the app did not save the value. The encoding then works like the
+    /// one of a changed file.
     #[serde(with = "SavedFingerprint", default, skip_serializing_if = "is_missing")]
     fingerprint: Fingerprint,
 }
