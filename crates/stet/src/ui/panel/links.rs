@@ -22,7 +22,7 @@ use crate::{
     },
     theme::{BODY, CAPTION},
     ui::{
-        elements::{Placeholder, caption, emphasized, quiet_icon},
+        elements::{caption, emphasized, empty, quiet_icon},
         list::{self, ListState, Rows, TALL_ROW_HEIGHT},
     },
 };
@@ -65,6 +65,7 @@ impl Links {
                 if matches!(
                     event,
                     WorkspaceEvent::Activated
+                        | WorkspaceEvent::Trashed
                         | WorkspaceEvent::Indexed
                         | WorkspaceEvent::Document(Analyzed)
                 ) {
@@ -286,10 +287,12 @@ impl Rows for Links {
 impl Render for Links {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.rows.is_empty() {
-            return Placeholder::new(IconName::Link, "No links")
-                .explanation("No document links to this one, and it has no link.")
-                .render(cx)
-                .into_any_element();
+            return empty(
+                IconName::Link,
+                "No links",
+                "No document links to this one, and it has no link.",
+            )
+            .into_any_element();
         }
         v_flex()
             .size_full()

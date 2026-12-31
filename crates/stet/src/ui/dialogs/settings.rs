@@ -3,22 +3,21 @@
 use std::path::PathBuf;
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         button::Button,
         dialog::DialogEntrance,
         h_flex,
         input::{Input, InputEvent, InputState},
         radio::{Radio, RadioGroup},
-        switch::Switch,
+        setting::{
+            SettingField, SettingGroup, SettingItem, SettingPage, Settings as Pages, SettingsState,
+        },
         v_flex,
     },
-    div,
-    prelude::FluentBuilder as _,
-    px, relative,
+    div, px, relative,
 };
 use stet_review::{Language, Rule, Term};
 
@@ -28,12 +27,16 @@ use crate::{
     format,
     model::Kept,
     settings::{LineSpacing, Settings, TEXT_SIZES, TextWidth, Values},
-    theme::{BODY, CAPTION, TITLE},
-    ui::elements::{caption, choice_focus, icon_button, tab_strip},
+    theme::{BODY, TITLE},
+    ui::elements::{caption, icon_button},
 };
 
-const WIDTH: f32 = 600.;
-const HEIGHT: f32 = 440.;
+const WIDTH: f32 = 800.;
+const HEIGHT: f32 = 480.;
+/// The height of the title, the margins of the dialog, and the margins of the window.
+const HEIGHT_AROUND_PAGES: f32 = 112.;
+/// The width of the list with the pages.
+const PAGE_LIST_WIDTH: f32 = 180.;
 const ABOUT_WIDTH: f32 = 360.;
 
 /// The version of the app. `script/bundle` passes the version of a published build to
@@ -47,17 +50,9 @@ const BUILD: Option<&str> = option_env!("STET_BUILD");
 /// The file that `script/bundle` adds to the app, relative to the executable.
 const THIRD_PARTY_LICENSES: &str = "../Resources/ThirdPartyLicenses.txt";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Page {
-    #[default]
-    Editor,
-    Review,
-    Files,
-}
-
+/// The pages of the settings, and the fields that keep their text between two drawings.
 struct SettingsView {
-    page: Page,
-    pages_focus: FocusHandle,
+    pages: Entity<SettingsState>,
     kept: Entity<Kept>,
     /// The fields for a new term of the glossary.
     avoid: Entity<InputState>,
@@ -87,8 +82,7 @@ impl SettingsView {
                 subscribe(&avoid, window, cx),
                 subscribe(&prefer, window, cx),
             ],
-            page: Page::default(),
-            pages_focus: choice_focus(cx),
+            pages: cx.new(|cx| SettingsState::new(window, cx)),
             kept,
             avoid,
             prefer,
@@ -117,158 +111,81 @@ impl SettingsView {
         }
     }
 
-    fn render_editor(cx: &App) -> Vec<AnyElement> {
-        let values = Settings::get(cx);
-        let size = values.text_size;
-        let is_last = |end: Option<&u8>| end == Some(&size);
-        let steps = h_flex()
-            .gap_2()
-            .child(
-                icon_button("smaller", IconName::Minus, "Smaller text")
-                    .disabled(is_last(TEXT_SIZES.first()))
-                    .on_click(|_, _, cx| {
-                        Settings::update(cx, |values| values.change_text_size(false));
-                    }),
-            )
-            .child(
-                div()
-                    .w_8()
-                    .text_center()
-                    .text_size(BODY)
-                    .child(size.to_string()),
-            )
-            .child(
-                icon_button("larger", IconName::Plus, "Larger text")
-                    .disabled(is_last(TEXT_SIZES.last()))
-                    .on_click(|_, _, cx| {
-                        Settings::update(cx, |values| values.change_text_size(true));
-                    }),
-            );
-        vec![
-            row(
-                "Text size",
-                "The size of the text in a document.",
-                steps,
-                cx,
-            ),
-            row(
-                "Text width",
-                "The number of characters in a line.",
-                choice(
-                    "text-width",
-                    &TextWidth::ALL.map(|width| (width, width.label())),
-                    values.text_width,
-                    |values, width| values.text_width = width,
-                ),
-                cx,
-            ),
-            row(
-                "Line spacing",
-                "The distance between the lines.",
-                choice(
-                    "line-spacing",
-                    &LineSpacing::ALL.map(|spacing| (spacing, spacing.label())),
-                    values.line_spacing,
-                    |values, spacing| values.line_spacing = spacing,
-                ),
-                cx,
-            ),
-            switch(
-                "Save automatically",
-                "Stet saves a document one second after your last change.",
-                values.saves_automatically,
-                |values, is_on| values.saves_automatically = is_on,
-                cx,
-            ),
-        ]
-    }
-
-    fn render_files(cx: &App) -> Vec<AnyElement> {
-        let values = Settings::get(cx);
-        vec![
-            switch(
-                "Open the last folder at the start",
-                "Stet also opens the documents of the last session.",
-                values.reopens_folder,
-                |values, is_on| values.reopens_folder = is_on,
-                cx,
-            ),
-            row(
-                "Line breaks of new documents",
-                "Stet keeps the line breaks of an existing file.",
-                choice(
-                    "line-breaks",
-                    &[(false, "LF"), (true, "CRLF")],
-                    values.uses_crlf,
-                    |values, uses_crlf| values.uses_crlf = uses_crlf,
-                ),
-                cx,
-            ),
-        ]
-    }
-
-    fn render_review(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let values = Settings::get(cx).clone();
-        let mut rows = vec![
-            section("Languages", cx),
-            switch(
+    fn review_page(&self, cx: &Context<Self>) -> SettingPage {
+        let languages = SettingGroup::new()
+            .title("Languages")
+            .item(switch(
                 "English",
                 "Reviews the paragraphs in English.",
-                values.reviews_english,
+                |values| values.reviews_english,
                 |values, is_on| values.reviews_english = is_on,
-                cx,
-            ),
-            switch(
+            ))
+            .item(switch(
                 "Japanese",
                 "Reviews the paragraphs in Japanese.",
-                values.reviews_japanese,
+                |values| values.reviews_japanese,
                 |values, is_on| values.reviews_japanese = is_on,
-                cx,
-            ),
-            section("Rules", cx),
-        ];
-        // The two rules have their own sections.
+            ));
+        // The two rules have their own groups.
         let rules = Rule::ALL
             .into_iter()
             .filter(|rule| !matches!(rule, Rule::Glossary | Rule::Spelling));
-        rows.extend(rules.map(|rule| {
-            let language = match rule.languages() {
-                [Language::English] => " English only.",
-                [Language::Japanese] => " Japanese only.",
-                _ => "",
-            };
-            switch(
-                rule.title(),
-                format!("{}{language}", rule.summary()),
-                !values.review.disabled.contains(&rule),
-                move |values, is_on| {
-                    let disabled = &mut values.review.disabled;
-                    if is_on {
-                        disabled.remove(&rule);
-                    } else {
-                        disabled.insert(rule);
-                    }
-                },
-                cx,
-            )
-        }));
-        rows.push(section("Spelling", cx));
-        rows.push(switch(
+        let spelling = SettingGroup::new().title("Spelling").item(switch(
             "Check the spelling",
             "Stet asks the spelling checker of macOS, and marks the unknown words. It skips \
              names, code, and Japanese.",
-            values.checks_spelling,
+            |values| values.checks_spelling,
             |values, is_on| values.checks_spelling = is_on,
-            cx,
         ));
-        rows.push(section("Glossary", cx));
-        rows.push(self.render_glossary(&values.review.glossary, cx));
-        rows.push(section("Kept places", cx));
-        let count = self.kept.read(cx).count();
+        page("Review", IconName::SpellCheck)
+            .group(languages)
+            .group(SettingGroup::new().title("Rules").items(rules.map(rule)))
+            .group(spelling)
+            .group(self.glossary_group(cx))
+            .group(self.kept_group(cx))
+    }
+
+    fn glossary_group(&self, cx: &Context<Self>) -> SettingGroup {
+        let terms = SettingItem::render(|_, _, cx| terms(&Settings::get(cx).review.glossary, cx));
+        let view = cx.weak_entity();
+        let (avoid, prefer) = (self.avoid.clone(), self.prefer.clone());
+        let field = |input: &Entity<InputState>, label: &'static str| {
+            let input = Input::new(input).small().aria_label(label);
+            div().flex_1().min_w_0().child(input)
+        };
+        let new_term = SettingItem::render(move |_, _, cx| {
+            let is_empty = avoid.read(cx).value().trim().is_empty();
+            let view = view.clone();
+            h_flex()
+                .gap_2()
+                .child(field(&avoid, "Word to avoid"))
+                .child(field(&prefer, "Word to write"))
+                .child(
+                    Button::new("add-term")
+                        .outline()
+                        .small()
+                        .label("Add")
+                        .disabled(is_empty)
+                        .on_click(move |_, window, cx| {
+                            // The dialog can be closed.
+                            let _ = view.update(cx, |this, cx| this.add_term(window, cx));
+                        }),
+                )
+        });
+        let keywords = ["glossary", "words", "terms"];
+        let has_terms = !Settings::get(cx).review.glossary.is_empty();
+        SettingGroup::new()
+            .title("Glossary")
+            .description("Stet marks the words on the left, and suggests the words on the right.")
+            .items(has_terms.then(|| terms.keywords(keywords)))
+            .item(new_term.keywords(keywords))
+    }
+
+    fn kept_group(&self, cx: &Context<Self>) -> SettingGroup {
         let kept = self.kept.clone();
-        rows.push(row(
-            format::count(count, "place"),
-            "Stet does not mark the places that you decided to keep.",
+        let count = kept.read(cx).count();
+        let clear = SettingField::render(move |_, _, _| {
+            let kept = kept.clone();
             Button::new("clear-kept")
                 .outline()
                 .small()
@@ -279,215 +196,241 @@ impl SettingsView {
                         kept.clear();
                         cx.notify();
                     });
-                }),
-            cx,
-        ));
-        rows
-    }
-
-    fn render_glossary(&self, terms: &[Term], cx: &mut Context<Self>) -> AnyElement {
-        let is_empty = self.avoid.read(cx).value().trim().is_empty();
-        let theme = cx.theme();
-        let list = terms.iter().enumerate().map(|(index, term)| {
-            let avoid = term.avoid.clone();
-            h_flex()
-                .h_8()
-                .gap_2()
-                .text_size(BODY)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(term.avoid.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(term.prefer.is_empty(), |this| {
-                            this.text_color(theme.muted_foreground)
-                        })
-                        .child(if term.prefer.is_empty() {
-                            "No replacement".to_owned()
-                        } else {
-                            term.prefer.clone()
-                        }),
-                )
-                .child(
-                    icon_button(("remove-term", index), IconName::Trash, "Remove the term")
-                        .on_click(move |_, _, cx| {
-                            Settings::update(cx, |values| {
-                                values.review.glossary.retain(|term| term.avoid != avoid);
-                            });
-                        }),
-                )
+                })
         });
-        let list: Vec<_> = list.collect();
-        v_flex()
-            .gap_1()
-            .pb_2()
-            .child(caption(
-                "Stet marks the words on the left, and suggests the words on the right.",
-                cx,
-            ))
-            .children(list)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pt_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.avoid).small().aria_label("Word to avoid")),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.prefer).small().aria_label("Word to write")),
-                    )
-                    .child(
-                        Button::new("add-term")
-                            .outline()
-                            .small()
-                            .label("Add")
-                            .disabled(is_empty)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_term(window, cx);
-                            })),
-                    ),
-            )
-            .into_any_element()
+        SettingGroup::new().title("Kept places").item(
+            SettingItem::new(format::count(count, "place"), clear)
+                .description("Stet does not mark the places that you decided to keep."),
+        )
     }
 }
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = match self.page {
-            Page::Editor => Self::render_editor(cx),
-            Page::Review => self.render_review(cx),
-            Page::Files => Self::render_files(cx),
-        };
-        let view = cx.entity();
-        let strip = tab_strip(
-            "Pages of the settings",
-            &[
-                (Page::Editor, "Editor"),
-                (Page::Review, "Review"),
-                (Page::Files, "Files"),
-            ],
-            self.page,
-            &self.pages_focus,
-            move |page, _, cx| {
-                view.update(cx, |this, cx| {
-                    this.page = page;
-                    cx.notify();
-                });
-            },
-            window,
-            cx,
-        );
-        v_flex()
-            .h(px(HEIGHT))
-            .gap_2()
-            .child(div().ml_neg_2().child(strip))
+        let space = window.viewport_size().height - px(HEIGHT_AROUND_PAGES);
+        let theme = cx.theme();
+        div()
+            .h(px(HEIGHT).min(space))
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .overflow_hidden()
             .child(
-                v_flex()
-                    // A new page starts at its first row.
-                    .id(("settings", self.page as usize))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .pr_3()
-                    .children(rows),
+                Pages::new("settings")
+                    .state(&self.pages)
+                    .sidebar_width(px(PAGE_LIST_WIDTH))
+                    .page(editor_page())
+                    .page(self.review_page(cx))
+                    .page(files_page()),
             )
     }
 }
 
-fn section(title: &'static str, cx: &App) -> AnyElement {
-    div()
-        .pt_4()
-        .pb_1()
-        .text_size(CAPTION)
-        .font_medium()
-        .text_color(cx.theme().muted_foreground)
-        .child(title)
-        .into_any_element()
-}
-
-/// Shows a setting with its explanation on the left and its control on the right.
-fn row(
-    title: impl Into<SharedString>,
-    explanation: impl Into<SharedString>,
-    control: impl IntoElement,
-    cx: &App,
-) -> AnyElement {
-    h_flex()
-        .flex_none()
-        .py_2()
-        .gap_4()
-        .justify_between()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(div().text_size(BODY).font_medium().child(title.into()))
-                .child(caption(explanation, cx).line_height(relative(1.4))),
+fn editor_page() -> SettingPage {
+    let text = SettingGroup::new()
+        .title("Text")
+        .item(
+            SettingItem::new("Text size", SettingField::render(|_, _, cx| text_size(cx)))
+                .description("The size of the text in a document."),
         )
-        .child(div().flex_none().child(control))
-        .into_any_element()
+        .item(choice(
+            "Text width",
+            "The number of characters in a line.",
+            &TextWidth::ALL.map(|width| (width, width.label())),
+            |values| values.text_width,
+            |values, width| values.text_width = width,
+        ))
+        .item(choice(
+            "Line spacing",
+            "The distance between the lines.",
+            &LineSpacing::ALL.map(|spacing| (spacing, spacing.label())),
+            |values| values.line_spacing,
+            |values, spacing| values.line_spacing = spacing,
+        ));
+    page("Editor", IconName::FileText)
+        .group(text)
+        .group(SettingGroup::new().title("Save").item(switch(
+            "Save automatically",
+            "Stet saves a document one second after your last change.",
+            |values| values.saves_automatically,
+            |values, is_on| values.saves_automatically = is_on,
+        )))
 }
 
+fn files_page() -> SettingPage {
+    page("Files", IconName::Folder).group(
+        SettingGroup::new()
+            .item(switch(
+                "Open the last folder at the start",
+                "Stet also opens the documents of the last session.",
+                |values| values.reopens_folder,
+                |values, is_on| values.reopens_folder = is_on,
+            ))
+            .item(choice(
+                "Line breaks of new documents",
+                "Stet keeps the line breaks of an existing file.",
+                &[(false, "LF"), (true, "CRLF")],
+                |values| values.uses_crlf,
+                |values, uses_crlf| values.uses_crlf = uses_crlf,
+            )),
+    )
+}
+
+/// Returns a page without the button that resets its settings.
+fn page(title: &'static str, icon: IconName) -> SettingPage {
+    SettingPage::new(title)
+        .icon(Icon::new(icon))
+        .resettable(false)
+}
+
+/// Returns the buttons that change the text size by one step.
+fn text_size(cx: &App) -> impl IntoElement + use<> {
+    let size = Settings::get(cx).text_size;
+    let is_last = |end: Option<&u8>| end == Some(&size);
+    h_flex()
+        .gap_2()
+        .child(
+            icon_button("smaller", IconName::Minus, "Smaller text")
+                .disabled(is_last(TEXT_SIZES.first()))
+                .on_click(|_, _, cx| {
+                    Settings::update(cx, |values| values.change_text_size(false));
+                }),
+        )
+        .child(
+            div()
+                .w_8()
+                .text_center()
+                .text_size(BODY)
+                .child(size.to_string()),
+        )
+        .child(
+            icon_button("larger", IconName::Plus, "Larger text")
+                .disabled(is_last(TEXT_SIZES.last()))
+                .on_click(|_, _, cx| {
+                    Settings::update(cx, |values| values.change_text_size(true));
+                }),
+        )
+}
+
+/// Returns the switch of a rule for the review.
+fn rule(rule: Rule) -> SettingItem {
+    let language = match rule.languages() {
+        [Language::English] => " English only.",
+        [Language::Japanese] => " Japanese only.",
+        _ => "",
+    };
+    switch(
+        rule.title(),
+        format!("{}{language}", rule.summary()),
+        move |values| !values.review.disabled.contains(&rule),
+        move |values, is_on| {
+            let disabled = &mut values.review.disabled;
+            if is_on {
+                disabled.remove(&rule);
+            } else {
+                disabled.insert(rule);
+            }
+        },
+    )
+}
+
+/// Shows the terms of the glossary with their replacements.
+fn terms(terms: &[Term], cx: &App) -> impl IntoElement + use<> {
+    let muted = cx.theme().muted_foreground;
+    let word = |text: String| div().flex_1().min_w_0().truncate().child(text);
+    let list = terms.iter().enumerate().map(|(index, term)| {
+        let avoid = term.avoid.clone();
+        let replacement = if term.prefer.is_empty() {
+            word("No replacement".to_owned()).text_color(muted)
+        } else {
+            word(term.prefer.clone())
+        };
+        h_flex()
+            .h_8()
+            .gap_2()
+            .text_size(BODY)
+            .child(word(term.avoid.clone()))
+            .child(replacement)
+            .child(
+                icon_button(
+                    ("remove-term", index),
+                    IconName::Trash,
+                    format!("Remove {avoid}"),
+                )
+                .on_click(move |_, _, cx| {
+                    Settings::update(cx, |values| {
+                        values.review.glossary.retain(|term| term.avoid != avoid);
+                    });
+                }),
+            )
+    });
+    let list: Vec<_> = list.collect();
+    v_flex().children(list)
+}
+
+/// Returns a setting that is on or off. The test and VoiceOver find the switch by `title`.
 fn switch(
     title: &'static str,
     explanation: impl Into<SharedString>,
-    is_on: bool,
-    change: impl Fn(&mut Values, bool) + 'static,
-    cx: &App,
-) -> AnyElement {
-    let control = Switch::new(title)
-        .checked(is_on)
-        .accessibility_label(title)
-        .on_change(move |is_on, _, cx| {
-            Settings::update(cx, |values| change(values, *is_on));
-        });
-    row(title, explanation, control, cx)
+    get: impl Fn(&Values) -> bool + 'static,
+    set: impl Fn(&mut Values, bool) + 'static,
+) -> SettingItem {
+    let field = SettingField::switch(
+        move |cx| get(Settings::get(cx)),
+        move |is_on, cx| Settings::update(cx, |values| set(values, is_on)),
+    );
+    SettingItem::new(title, field)
+        .id(title)
+        .description(explanation.into())
 }
 
+/// Returns a setting with a fixed list of values.
 fn choice<T: Copy + PartialEq + 'static>(
-    id: &'static str,
+    title: &'static str,
+    explanation: &'static str,
     options: &[(T, &'static str)],
-    selected: T,
-    change: fn(&mut Values, T),
-) -> impl IntoElement + use<T> {
-    let values: Vec<T> = options.iter().map(|(value, _)| *value).collect();
-    let position = values.iter().position(|value| *value == selected);
-    RadioGroup::horizontal(id)
-        .gap_3()
-        .children(
-            options
-                .iter()
-                .map(|(_, label)| Radio::new(*label).label(*label)),
-        )
-        .selected_index(position)
-        .on_change(move |index, _, cx| {
-            if let Some(value) = values.get(*index) {
-                Settings::update(cx, |settings| change(settings, *value));
-            }
-        })
+    get: fn(&Values) -> T,
+    set: fn(&mut Values, T),
+) -> SettingItem {
+    let options = options.to_vec();
+    let field = SettingField::render(move |_, _, cx| {
+        let selected = get(Settings::get(cx));
+        let values: Vec<T> = options.iter().map(|(value, _)| *value).collect();
+        let position = values.iter().position(|value| *value == selected);
+        let choices = options
+            .iter()
+            .map(|(_, label)| Radio::new(*label).label(*label));
+        RadioGroup::horizontal(title)
+            .gap_3()
+            .children(choices)
+            .selected_index(position)
+            .on_change(move |index, _, cx| {
+                if let Some(value) = values.get(*index) {
+                    Settings::update(cx, |settings| set(settings, *value));
+                }
+            })
+    });
+    SettingItem::new(title, field)
+        .id(title)
+        .description(explanation)
 }
 
 /// Shows the settings.
 pub fn open(kept: Entity<Kept>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| SettingsView::new(kept, window, cx));
+    let pages = view.read(cx).pages.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
             .title("Settings")
             .w(px(WIDTH))
             .entrance(DialogEntrance::FadeSlide)
+            // The Return key adds a term. It must not close the dialog.
+            .on_ok(|_, _, _| false)
             .child(view.clone())
+    });
+    // The dialog takes the focus when it appears for the first time.
+    window.defer(cx, move |window, cx| {
+        pages.focus_handle(cx).focus(window, cx);
     });
 }
 

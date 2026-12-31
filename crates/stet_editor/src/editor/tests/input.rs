@@ -1,6 +1,8 @@
 //! Tests of the text input and of the commands that change the document.
 
-use gpui_kit::{ClipboardItem, EntityInputHandler as _, TestAppContext};
+use gpui_kit::{
+    ClipboardItem, EntityInputHandler as _, KeyDownEvent, Keystroke, PlatformInput, TestAppContext,
+};
 
 use super::*;
 
@@ -13,6 +15,72 @@ fn check(cases: &[(&str, &str, &str)], cx: &mut TestAppContext) {
         fixture.press(keys);
         assert_eq!(fixture.text(), *expected, "{before:?} {keys}");
     }
+}
+
+/// Sends a repeat of a key, and returns whether the input method gets the key after it.
+fn repeat(fixture: &mut Fixture<'_>, key: &'static str) -> bool {
+    let event = KeyDownEvent {
+        keystroke: Keystroke::parse(key).unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    };
+    let result = fixture
+        .cx
+        .update(|window, cx| window.dispatch_event(PlatformInput::KeyDown(event), cx));
+    fixture.cx.run_until_parked();
+    result.propagate
+}
+
+/// Moves the keyboard to another element and back.
+fn leave_and_return(fixture: &mut Fixture<'_>) {
+    fixture.cx.update(|window, cx| {
+        window.blur(cx);
+        window.draw(cx).clear(cx);
+    });
+    let editor = fixture.editor.clone();
+    fixture.cx.update(|window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+        window.draw(cx).clear(cx);
+    });
+}
+
+#[gpui_kit::test]
+fn a_key_from_outside_does_not_repeat_in_the_text(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new("- One\n- ¦Two", cx);
+    for _ in 0..2 {
+        for key in ["enter", "shift-enter", "space", "tab", "shift-tab"] {
+            assert!(!repeat(&mut fixture, key), "{key}");
+            assert_eq!(fixture.text(), "- One\n- ¦Two", "{key}");
+        }
+        // The input method gets no key before the editor.
+        assert!(!fixture.update(|editor, window, cx| editor.accepts_text_input(window, cx)));
+        // The keyboard starts in the text.
+        fixture.press("x backspace");
+        assert!(fixture.update(|editor, window, cx| editor.accepts_text_input(window, cx)));
+        assert!(repeat(&mut fixture, "space"));
+        leave_and_return(&mut fixture);
+    }
+}
+
+#[gpui_kit::test]
+fn the_first_press_in_the_text_changes_it(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new("", cx);
+    for (key, expected, repeated) in [
+        ("enter", "- One\n- \n- ¦Two", "- One\n- \n- \n- ¦Two"),
+        ("shift-enter", "- One\n- \n¦Two", "- One\n- \n\n¦Two"),
+        ("tab", "- One\n  - ¦Two", "- One\n  - ¦Two"),
+    ] {
+        fixture.open("- One\n- ¦Two");
+        leave_and_return(&mut fixture);
+        fixture.press(key);
+        assert_eq!(fixture.text(), expected, "{key}");
+        // The key started in the text, so it repeats.
+        repeat(&mut fixture, key);
+        assert_eq!(fixture.text(), repeated, "{key}");
+    }
+    leave_and_return(&mut fixture);
+    fixture.press("shift-tab");
+    assert_eq!(fixture.text(), "- One\n- ¦Two");
 }
 
 #[gpui_kit::test]

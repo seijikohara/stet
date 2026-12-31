@@ -1,13 +1,16 @@
 //! The band above the text that explains a problem with the file.
 
 use gpui_kit::{
-    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, App, Div, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _,
-    component::{ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, v_flex},
+    component::{
+        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, alert::Alert, button::Button, h_flex,
+        v_flex,
+    },
     div, px, relative,
 };
 
-use super::elements::{banner, caption};
+use super::elements::caption;
 use crate::{
     actions::{SaveAs, dispatch},
     assets::IconName,
@@ -18,6 +21,8 @@ use crate::{
 
 /// The band shows this height of a long text. The rest scrolls.
 const VERSION_HEIGHT: f32 = 120.;
+/// The opacity of the color behind a band.
+const BAND_OPACITY: f32 = 0.08;
 
 /// Returns the band for a document that differs from its file in a way that the user has
 /// to decide on.
@@ -59,6 +64,24 @@ pub fn render(tab: &Entity<Tab>, cx: &App) -> Option<AnyElement> {
         }));
     let color = cx.theme().yellow;
     Some(banner(IconName::TriangleAlert, color, content, cx).into_any_element())
+}
+
+/// Shows an important state above the text, with the buttons that solve it.
+///
+/// The `Alert` of GPUI Kit contains only text, so it has no place for the buttons.
+fn banner(icon: IconName, color: Hsla, content: impl IntoElement, cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .min_h_10()
+        .gap_2()
+        .px_4()
+        .py_1p5()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .bg(color.opacity(BAND_OPACITY))
+        .text_size(BODY)
+        .child(Icon::new(icon).small().text_color(color))
+        .child(content)
 }
 
 /// Returns the explanation of a problem, and the label of the button that solves it.
@@ -130,7 +153,6 @@ fn conflict(tab: &Entity<Tab>, cx: &App) -> impl IntoElement + use<> {
                     }),
             )
     };
-    let color = cx.theme().yellow;
     let title = format!(
         "Another application changed the same text. Select a version for {}.",
         if conflicts.len() == 1 {
@@ -141,14 +163,19 @@ fn conflict(tab: &Entity<Tab>, cx: &App) -> impl IntoElement + use<> {
     );
     v_flex()
         .flex_none()
-        .child(banner(IconName::TriangleAlert, color, title, cx).border_b_0())
+        .child(
+            Alert::warning("conflict", title)
+                .banner()
+                .border_x_0()
+                .border_t_0()
+                .text_size(BODY),
+        )
         .child(
             h_flex()
                 .items_start()
                 .gap_4()
                 .px_4()
-                .pb_3()
-                .bg(color.opacity(0.08))
+                .py_3()
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(version("ours", "Your version", ours, false))

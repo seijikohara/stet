@@ -1,6 +1,6 @@
 //! The actions and the keys of the editor.
 
-use gpui_kit::{Action, App, KeyBinding, actions};
+use gpui_kit::{Action, App, KeyBinding, NoAction, actions};
 use stet_core::{
     document::Edit,
     editing::{InlineFormat, Side},
@@ -8,6 +8,12 @@ use stet_core::{
 
 /// The key context of the editor.
 pub const EDITOR_CONTEXT: &str = "StetEditor";
+/// The key context of an editor that waits for the first press of a key.
+pub(crate) const WAITING_CONTEXT: &str = "StetEditor waiting";
+/// The keys that change the text, and that also operate the controls outside the editor. A
+/// waiting editor has no actions for the keys, because an action does not tell whether the
+/// key repeats.
+const SHARED_KEYS: [&str; 4] = ["enter", "shift-enter", "tab", "shift-tab"];
 
 /// A command that changes the document.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,5 +210,8 @@ pub fn init(cx: &mut App) {
     ];
     bindings
         .extend(deletions.map(|(keys, movement)| KeyBinding::new(keys, Delete(movement), context)));
+    // The last binding of a key wins.
+    let waiting = Some("StetEditor && waiting");
+    bindings.extend(SHARED_KEYS.map(|keys| KeyBinding::new(keys, NoAction, waiting)));
     cx.bind_keys(bindings);
 }

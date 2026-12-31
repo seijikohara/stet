@@ -14,6 +14,7 @@ use super::{
     body::{Body, LineEnding},
     edit::Replacement,
     encoding::{self, Encoding, Hint},
+    flush::flush,
     known::{Fingerprint, KnownEncoding},
 };
 use crate::Error;
@@ -368,7 +369,7 @@ fn fill(temporary: &Path, bytes: &[u8], existing: Option<&Path>) -> io::Result<(
         .truncate(true)
         .open(temporary)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    flush(&file)
 }
 
 /// Deletes the temporary file of a failed save, and returns the error of the save.

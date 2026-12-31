@@ -10,8 +10,6 @@ use stet_editor::{Command, InlineFormat, Run, Side};
 pub const WINDOW_CONTEXT: &str = "Stet";
 /// The key context of a list with rows that the user can select.
 pub const LIST_CONTEXT: &str = "StetList";
-/// The key context of a group of choices, such as the pages of the sidebar.
-pub const CHOICE_CONTEXT: &str = "StetChoice";
 /// The key context of the search above a document.
 pub const FIND_CONTEXT: &str = "StetFind";
 
@@ -209,7 +207,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-z", Run(Command::Undo), window),
         KeyBinding::new("shift-cmd-z", Run(Command::Redo), window),
     ]);
-    let list = Some(LIST_CONTEXT);
+    // The menu of a row is an element of the list. Its keys must not operate the list.
+    let list = Some("StetList && !PopupMenu");
     cx.bind_keys([
         KeyBinding::new("down", SelectNext, list),
         KeyBinding::new("up", SelectPrevious, list),
@@ -218,13 +217,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Confirm, list),
         KeyBinding::new("space", Confirm, list),
         KeyBinding::new("cmd-backspace", Remove, list),
-    ]);
-    let choice = Some(CHOICE_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("right", SelectNext, choice),
-        KeyBinding::new("down", SelectNext, choice),
-        KeyBinding::new("left", SelectPrevious, choice),
-        KeyBinding::new("up", SelectPrevious, choice),
     ]);
     cx.set_menus(menus());
 }

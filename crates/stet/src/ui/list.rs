@@ -1,4 +1,7 @@
 //! A list whose rows have the same height. The arrow keys move the selected row.
+//!
+//! The `List` and the `Tree` of GPUI Kit have one selected row. A list of Stet has two: the
+//! red mark stays at the open document or finding while the arrow keys move the other row.
 
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
@@ -74,6 +77,11 @@ pub trait Rows: Render + Sized {
     /// Returns whether the user can select the row.
     fn is_enabled(&self, _: usize) -> bool {
         true
+    }
+    /// Returns whether the row shows the rows below it. A row without such rows returns
+    /// nothing.
+    fn is_expanded(&self, _: usize) -> Option<bool> {
+        None
     }
     /// Returns the text of a row for VoiceOver.
     fn label(&self, index: usize, cx: &App) -> SharedString;
@@ -164,6 +172,9 @@ fn render_row<V: Rows>(
         .role(Role::ListItem)
         .aria_label(label)
         .aria_selected(is_current)
+        .when_some(view.is_expanded(index), |this, is_expanded| {
+            this.aria_expanded(is_expanded)
+        })
         .h(px(V::HEIGHT))
         .w_full()
         .px_2()

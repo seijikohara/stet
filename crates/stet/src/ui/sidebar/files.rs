@@ -31,7 +31,7 @@ use crate::{
     theme::BODY,
     ui::{
         dialogs,
-        elements::{Placeholder, caption, icon_button, quiet_icon},
+        elements::{caption, empty, icon_button, quiet_icon},
         list::{self, ListState, Rows, call},
     },
 };
@@ -153,6 +153,13 @@ impl Rows for Files {
     fn is_current(&self, index: usize, cx: &App) -> bool {
         let active = self.workspace.read(cx).active();
         active.is_some_and(|tab| *tab.read(cx).path() == *self.rows[index].path)
+    }
+
+    fn is_expanded(&self, index: usize) -> Option<bool> {
+        match self.rows[index].kind {
+            RowKind::Folder { is_open } => Some(is_open),
+            RowKind::Document | RowKind::Image => None,
+        }
     }
 
     fn label(&self, index: usize, cx: &App) -> SharedString {
@@ -278,10 +285,12 @@ impl Render for Files {
                     .on_click(dispatch(NewDocument)),
             );
         let content = if self.rows.is_empty() {
-            Placeholder::new(IconName::FileText, "No documents")
-                .explanation("The folder has no Markdown file and no image.")
-                .render(cx)
-                .into_any_element()
+            empty(
+                IconName::FileText,
+                "No documents",
+                "The folder has no Markdown file and no image.",
+            )
+            .into_any_element()
         } else {
             list::render(self, "files", window, cx).into_any_element()
         };

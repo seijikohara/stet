@@ -5,8 +5,8 @@ mod problems;
 mod search;
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -19,7 +19,7 @@ use gpui_kit::{
 
 use self::{files::Files, problems::Problems, search::Search};
 use super::{
-    elements::{choice_focus, reading, tab_strip},
+    elements::{page_tabs, reading},
     list::call,
 };
 use crate::{
@@ -42,7 +42,6 @@ pub enum SidebarPage {
 pub struct Sidebar {
     workspace: Entity<Workspace>,
     page: SidebarPage,
-    pages_focus: FocusHandle,
     files: Entity<Files>,
     search: Entity<Search>,
     problems: Entity<Problems>,
@@ -53,7 +52,6 @@ impl Sidebar {
     pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             page: SidebarPage::default(),
-            pages_focus: choice_focus(cx),
             files: cx.new(|cx| Files::new(workspace.clone(), cx)),
             search: cx.new(|cx| Search::new(workspace.clone(), window, cx)),
             problems: cx.new(|cx| Problems::new(workspace.clone(), cx)),
@@ -74,6 +72,11 @@ impl Sidebar {
             SidebarPage::Problems => self.problems.focus_handle(cx).focus(window, cx),
         }
         cx.notify();
+    }
+
+    /// Returns whether the list of files has the keyboard.
+    pub fn is_in_files(&self, window: &Window, cx: &App) -> bool {
+        self.files.focus_handle(cx).is_focused(window)
     }
 
     fn render_folder(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -125,13 +128,13 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (is_reading, is_open) = {
             let workspace = self.workspace.read(cx);
             (workspace.is_reading(), workspace.folder().is_some())
         };
         let view = cx.entity();
-        let strip = tab_strip(
+        let tabs = page_tabs(
             "Pages of the sidebar",
             &[
                 (SidebarPage::Files, "Files"),
@@ -139,10 +142,7 @@ impl Render for Sidebar {
                 (SidebarPage::Problems, "Problems"),
             ],
             self.page,
-            &self.pages_focus,
             move |page, window, cx| view.update(cx, |this, cx| this.show(page, window, cx)),
-            window,
-            cx,
         );
         let content = if is_reading && !is_open {
             reading("Reading the folder…", cx).into_any_element()
@@ -164,7 +164,7 @@ impl Render for Sidebar {
                     .pb_2()
                     .gap_1()
                     .child(self.render_folder(cx))
-                    .child(strip),
+                    .child(tabs.px_2()),
             )
             .child(div().flex_1().min_h_0().child(content))
     }
