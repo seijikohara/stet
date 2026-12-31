@@ -196,6 +196,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_text_of_the_user_gets_the_signs_of_the_encoding() {
+        let edit = Edit {
+            replacements: vec![
+                Replacement::with(0..1, "¢〜".to_owned(), Vec::new()),
+                Replacement::new(1..2, "¢〜"),
+            ],
+            selection: Selection {
+                anchor: "¢".len(),
+                head: "¢〜¢".len(),
+            },
+        };
+        let adapted = edit.adapted(Encoding::ShiftJis);
+        let texts = adapted.replacements.iter().map(|new| new.text.as_str());
+        assert_eq!(texts.collect::<Vec<_>>(), ["¢〜", "￠～"]);
+        // Only the second `¢` has more bytes.
+        assert_eq!(adapted.selection.anchor, "¢".len());
+        assert_eq!(adapted.selection.head, "¢〜￠".len());
+    }
+
+    #[test]
     fn a_position_follows_its_text() {
         let replacements = [
             Replacement::new(2..4, "abcdef"),

@@ -874,6 +874,26 @@ mod tests {
     }
 
     #[test]
+    fn a_document_gets_the_encoding_and_the_signs_of_the_new_file() {
+        for encoding in [Encoding::ShiftJis, Encoding::EucJp] {
+            let mut document = japanese("一\n二\n", encoding);
+            document.merge(contents("一\n二〜三\n"));
+            assert_eq!(document.text(), "一\n二〜三\n");
+            assert_eq!(document.format().encoding, Encoding::Utf8);
+            assert!(!document.is_modified());
+            // UTF-8 has all signs, so the text of the user also stays.
+            document.go(Motion::DocumentStart, false);
+            type_each(&mut document, "—");
+            assert_eq!(written(&document), "—一\n二〜三\n");
+        }
+        // The other direction: the next save writes Shift_JIS.
+        let mut document = document("一\n二\n");
+        document.merge(japanese("一\n二\n三\n", Encoding::ShiftJis).contents());
+        assert_eq!(document.format().encoding, Encoding::ShiftJis);
+        assert!(!document.is_modified());
+    }
+
+    #[test]
     fn a_conversion_of_the_line_breaks_stays_after_an_undo() {
         let mut document = Document::new(read("one\r\ntwo\nthree\r\n"));
         document.move_to(4, false);
