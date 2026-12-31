@@ -769,3 +769,20 @@ fn an_uncertain_file_stays_a_problem_after_its_document_closes(cx: &mut TestAppC
     scene.click(("encoding", 0_usize));
     assert_eq!(scene.text(), "他 job\n");
 }
+#[gpui_kit::test]
+fn the_app_remembers_the_encoding_of_each_replacement(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    fs::write(scene.path("a.md"), JOB).unwrap();
+    scene.open_as("a.md", Encoding::EucJp);
+    scene.dispatch(actions::CloseTab);
+    // The file has UTF-8 now. Without the kanji, the bytes are also valid in EUC-JP.
+    write(&scene.path("a.md"), CONVERTED);
+    scene.press("cmd-r");
+    assert!(scene.problems().is_empty());
+    scene.prepare_replacement("日本 ", "");
+    scene.click("replace");
+    assert_eq!(scene.read("a.md"), "café job\n");
+    assert!(scene.problems().is_empty());
+    let replaced = scene.replace_and_undo("a.md", "作業");
+    assert_eq!(replaced, "café 作業\n".as_bytes());
+}

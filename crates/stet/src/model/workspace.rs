@@ -731,8 +731,9 @@ impl Workspace {
         }
         Settings::update(cx, |values| {
             for write in writes {
-                let is_selected = values.selected_encoding(&write.path) == Some(&write.old);
-                if is_selected || write.hides_encoding {
+                // The encoding of an older version would make the new one uncertain.
+                let is_known = values.selected_encoding(&write.path).is_some();
+                if is_known || write.hides_encoding {
                     values.select_encoding(&write.path, write.new);
                 }
             }
