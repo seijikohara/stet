@@ -7,6 +7,8 @@ use super::*;
 const NOTE: &str = "これはメモです。\n";
 /// The bytes in Shift_JIS are also valid in EUC-JP.
 pub(super) const HALF_WIDTH: &str = "job ｶﾀｶﾅ､ｶﾀｶﾅ｡\n";
+/// A save needs fewer steps of the test scheduler. More steps mean that it repeats itself.
+const STEP_LIMIT: usize = 1000;
 
 pub(super) fn encoded(text: &str, encoding: Encoding) -> Vec<u8> {
     let format = Format {
@@ -174,4 +176,33 @@ fn half_width_katakana_do_not_become_kanji(cx: &mut TestAppContext) {
     scene.input("は");
     let expected = encoded(&format!("は{twice}"), Encoding::ShiftJis);
     assert_eq!(scene.bytes("a.md"), expected);
+}
+
+#[gpui_kit::test]
+fn a_save_ends_after_another_app_adds_a_byte_order_mark(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    for encoding in [Encoding::ShiftJis, Encoding::EucJp] {
+        let name = format!("{}.md", encoding.label());
+        scene.open_bytes(&name, &encoded(NOTE, encoding));
+        write(&scene.path(&name), "\u{FEFF}Note.\r\n");
+        scene.press("cmd-r");
+        assert_eq!(scene.text(), "Note.\n");
+        assert_eq!(scene.encoding(), Encoding::Utf8WithMark);
+        scene.step(|window, cx| {
+            window.input("My ", cx);
+            window.dispatch_action(Box::new(actions::Save), cx);
+        });
+        let is_idle = (0..STEP_LIMIT).any(|_| !scene.cx.executor().tick());
+        if !is_idle {
+            // Without the file, the app stops. The end of the test waits for the app.
+            fs::remove_file(scene.path(&name)).unwrap();
+            scene.cx.run_until_parked();
+            panic!("the app repeats the save: {encoding:?}");
+        }
+        assert_eq!(scene.read(&name), "\u{FEFF}My Note.\r\n");
+        assert!(!scene.tab(Tab::is_modified));
+        // The next character needs no question about the encoding.
+        scene.input("日記: ");
+        assert_eq!(scene.read(&name), "\u{FEFF}My 日記: Note.\r\n");
+    }
 }

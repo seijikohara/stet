@@ -26,8 +26,6 @@ const NEW_FILE_MODE: u32 = 0o666;
 pub struct Format {
     /// The rule that turns the text into bytes.
     pub encoding: Encoding,
-    /// Whether the file starts with a byte order mark.
-    pub has_byte_order_mark: bool,
     /// The line break of most lines. The first line break of a new document is also
     /// this one.
     pub line_ending: LineEnding,
@@ -45,13 +43,7 @@ pub struct Contents {
 
 impl PartialEq for Contents {
     fn eq(&self, other: &Self) -> bool {
-        let properties = |contents: &Self| {
-            (
-                contents.format.encoding,
-                contents.format.has_byte_order_mark,
-            )
-        };
-        properties(self) == properties(other) && self.body == other.body
+        self.format.encoding == other.format.encoding && self.body == other.body
             || self
                 .to_bytes()
                 .is_ok_and(|bytes| other.to_bytes() == Ok(bytes))
@@ -86,7 +78,6 @@ impl Contents {
         Ok(Self {
             format: Format {
                 encoding: decoded.encoding,
-                has_byte_order_mark: decoded.has_byte_order_mark,
                 line_ending: body.main_ending().unwrap_or_default(),
             },
             body,
@@ -99,12 +90,7 @@ impl Contents {
     ///
     /// Returns the first character that the encoding of the file does not have.
     pub fn to_bytes(&self) -> Result<Vec<u8>, char> {
-        let Format {
-            encoding,
-            has_byte_order_mark,
-            ..
-        } = self.format;
-        encoding.encode(&self.body.to_source(), has_byte_order_mark)
+        self.format.encoding.encode(&self.body.to_source())
     }
 
     /// Returns the bytes for a file, or the error for the user.
@@ -250,7 +236,7 @@ mod tests {
         let contents = Contents::from_bytes("\u{FEFF}a\r\nb\r\n".into()).unwrap();
         assert_eq!(contents.text(), "a\nb\n");
         assert_eq!(contents.format.line_ending, LineEnding::CrLf);
-        assert!(contents.format.has_byte_order_mark);
+        assert_eq!(contents.format.encoding, Encoding::Utf8WithMark);
     }
 
     #[test]
@@ -280,7 +266,7 @@ mod tests {
             Encoding::ShiftJis,
             Encoding::EucJp,
         ] {
-            let bytes = |text: &str| encoding.encode(text, false).unwrap();
+            let bytes = |text: &str| encoding.encode(text).unwrap();
             fs::write(&path, bytes("これはメモ。\r\n次の行\n")).unwrap();
             let old = Contents::read(&path).unwrap();
             assert_eq!(old.format.encoding, encoding);
@@ -296,7 +282,7 @@ mod tests {
     fn a_file_stays_when_its_encoding_does_not_have_a_character() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.md");
-        let bytes = Encoding::ShiftJis.encode("これはメモ。", false).unwrap();
+        let bytes = Encoding::ShiftJis.encode("これはメモ。").unwrap();
         fs::write(&path, &bytes).unwrap();
         let old = Contents::read(&path).unwrap();
         let mut new = old.clone();

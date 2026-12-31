@@ -90,6 +90,7 @@ pub struct SavedTab {
 #[serde(remote = "Encoding")]
 enum SavedEncoding {
     Utf8,
+    Utf8WithMark,
     Utf16Le,
     Utf16Be,
     ShiftJis,

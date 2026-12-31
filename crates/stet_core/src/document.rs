@@ -107,11 +107,7 @@ impl Document {
     /// Selects UTF-8 for the next save. The user cannot undo the selection.
     pub fn convert_to_utf8(&mut self) {
         // Many programs do not expect a byte order mark in UTF-8.
-        self.contents.format = Format {
-            encoding: Encoding::Utf8,
-            has_byte_order_mark: false,
-            line_ending: self.contents.format.line_ending,
-        };
+        self.contents.format.encoding = Encoding::Utf8;
     }
 
     fn is_converted(&self) -> bool {
@@ -798,7 +794,6 @@ mod tests {
     fn a_selected_encoding_stays_until_the_next_save() {
         let format = Format {
             encoding: Encoding::Utf16Le,
-            has_byte_order_mark: true,
             line_ending: LineEnding::CrLf,
         };
         let file = |text: &str| Contents::new(text, format);

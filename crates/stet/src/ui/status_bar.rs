@@ -9,7 +9,7 @@ use gpui_kit::{
     },
     div, px,
 };
-use stet_core::document::{Encoding, LineEnding};
+use stet_core::document::LineEnding;
 
 use crate::{
     actions::{ShowFindings, WINDOW_CONTEXT, dispatch},
@@ -34,10 +34,7 @@ pub fn render(tab: &Entity<Tab>, cx: &App) -> impl IntoElement + use<> {
     let document = tab.editor().read(cx).document();
     let (line, column) = position(document.text(), document.selection().head);
     let properties = tab.format(cx);
-    let encoding = match properties.encoding {
-        Encoding::Utf8 if properties.has_byte_order_mark => "UTF-8 with BOM",
-        encoding => encoding.label(),
-    };
+    let encoding = properties.encoding.label();
     let line_ending = match properties.line_ending {
         LineEnding::Lf => "LF",
         LineEnding::CrLf => "CRLF",

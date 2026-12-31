@@ -704,7 +704,8 @@ impl Shell {
         let Some(tab) = self.active(cx) else {
             return;
         };
-        if tab.read(cx).format(cx).encoding == Encoding::Utf8 {
+        let encoding = tab.read(cx).format(cx).encoding;
+        if matches!(encoding, Encoding::Utf8 | Encoding::Utf8WithMark) {
             notices::inform("The document already uses UTF-8", window, cx);
         } else {
             tab.update(cx, Tab::convert_to_utf8);

@@ -22,9 +22,11 @@ const KANA: RangeInclusive<char> = 'ぁ'..='ヶ';
 /// The rule that turns the bytes of a file into characters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Encoding {
-    /// UTF-8, with or without a byte order mark.
+    /// UTF-8 without a byte order mark.
     #[default]
     Utf8,
+    /// UTF-8 with a byte order mark at the start of the file.
+    Utf8WithMark,
     /// UTF-16 with the low byte first. The file always has a byte order mark.
     Utf16Le,
     /// UTF-16 with the high byte first. The file always has a byte order mark.
@@ -40,7 +42,6 @@ pub enum Encoding {
 pub(super) struct Decoded {
     pub(super) text: String,
     pub(super) encoding: Encoding,
-    pub(super) has_byte_order_mark: bool,
 }
 
 impl Encoding {
@@ -48,6 +49,7 @@ impl Encoding {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Utf8 => "UTF-8",
+            Self::Utf8WithMark => "UTF-8 with BOM",
             Self::Utf16Le => "UTF-16 LE",
             Self::Utf16Be => "UTF-16 BE",
             Self::ShiftJis => "Shift_JIS",
@@ -55,22 +57,22 @@ impl Encoding {
         }
     }
 
+    /// Returns the byte order mark, which only the encodings of Unicode have.
     const fn mark(self) -> &'static [u8] {
         match self {
-            Self::Utf8 => UTF_8_MARK,
+            Self::Utf8WithMark => UTF_8_MARK,
             Self::Utf16Le => UTF_16_LE_MARK,
             Self::Utf16Be => UTF_16_BE_MARK,
-            Self::ShiftJis | Self::EucJp => b"",
+            Self::Utf8 | Self::ShiftJis | Self::EucJp => b"",
         }
     }
 
     /// Returns the bytes of a file, or the first character that the encoding does not
-    /// have. A file in UTF-16 always gets its mark.
-    pub(super) fn encode(self, text: &str, has_mark: bool) -> Result<Vec<u8>, char> {
-        let has_mark = has_mark || matches!(self, Self::Utf16Le | Self::Utf16Be);
-        let mut bytes = if has_mark { self.mark() } else { b"" }.to_vec();
+    /// have.
+    pub(super) fn encode(self, text: &str) -> Result<Vec<u8>, char> {
+        let mut bytes = self.mark().to_vec();
         match self {
-            Self::Utf8 => bytes.extend_from_slice(text.as_bytes()),
+            Self::Utf8 | Self::Utf8WithMark => bytes.extend_from_slice(text.as_bytes()),
             Self::Utf16Le => bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes)),
             Self::Utf16Be => bytes.extend(text.encode_utf16().flat_map(u16::to_be_bytes)),
             Self::ShiftJis | Self::EucJp => {
@@ -101,7 +103,7 @@ impl Encoding {
 
     const fn codec(self) -> Option<&'static encoding_rs::Encoding> {
         match self {
-            Self::Utf8 => None,
+            Self::Utf8 | Self::Utf8WithMark => None,
             Self::Utf16Le => Some(UTF_16LE),
             Self::Utf16Be => Some(UTF_16BE),
             Self::ShiftJis => Some(SHIFT_JIS),
@@ -121,7 +123,6 @@ pub(super) fn decode(bytes: Vec<u8>, known: Option<Encoding>) -> Result<Decoded,
         text.map(|text| Decoded {
             text: text.into_owned(),
             encoding,
-            has_byte_order_mark: true,
         })
         .ok_or(Error::UnknownEncoding)
     };
@@ -137,26 +138,19 @@ pub(super) fn decode(bytes: Vec<u8>, known: Option<Encoding>) -> Result<Decoded,
     let known = known.filter(|known| JAPANESE.contains(known));
     let bytes = match String::from_utf8(bytes) {
         Ok(mut text) => {
-            let has_byte_order_mark = text.as_bytes().starts_with(UTF_8_MARK);
-            if has_byte_order_mark {
+            let encoding = if text.as_bytes().starts_with(UTF_8_MARK) {
                 text.drain(..UTF_8_MARK.len());
-            }
-            // The bytes of these characters are the same in all three encodings.
-            let encoding = known.filter(|_| text.is_ascii()).unwrap_or_default();
-            return Ok(Decoded {
-                text,
-                encoding,
-                has_byte_order_mark,
-            });
+                Encoding::Utf8WithMark
+            } else {
+                // The bytes of these characters are the same in all three encodings.
+                known.filter(|_| text.is_ascii()).unwrap_or_default()
+            };
+            return Ok(Decoded { text, encoding });
         }
         Err(error) => error.into_bytes(),
     };
     let (encoding, text) = japanese(&bytes, known)?;
-    Ok(Decoded {
-        text,
-        encoding,
-        has_byte_order_mark: false,
-    })
+    Ok(Decoded { text, encoding })
 }
 
 /// Finds the Japanese encoding of a file. The bytes alone decide only if one encoding can
@@ -215,7 +209,7 @@ mod tests {
     use super::*;
 
     fn encoded(text: &str, encoding: Encoding) -> Vec<u8> {
-        encoding.encode(text, false).unwrap()
+        encoding.encode(text).unwrap()
     }
 
     /// Returns the encoding of a file, and checks its text.
@@ -249,14 +243,22 @@ mod tests {
                 assert!(bytes.starts_with(encoding.mark()));
                 let decoded = decode(bytes.clone(), Some(Encoding::ShiftJis)).unwrap();
                 assert_eq!((decoded.text.as_str(), decoded.encoding), (text, encoding));
-                assert_eq!(encoding.encode(&decoded.text, true), Ok(bytes));
+                assert_eq!(encoding.encode(&decoded.text), Ok(bytes));
             }
         }
-        let bytes = Encoding::Utf8.encode("é", true).unwrap();
-        assert_eq!(bytes, b"\xEF\xBB\xBF\xC3\xA9");
-        let decoded = decode(bytes, None).unwrap();
-        assert!(decoded.has_byte_order_mark);
-        assert_eq!(decoded.text, "é");
+        // The text without other characters than ASCII has the same bytes in Shift_JIS.
+        for (text, bytes) in [
+            ("é", &b"\xEF\xBB\xBF\xC3\xA9"[..]),
+            ("a", b"\xEF\xBB\xBFa"),
+            ("", b"\xEF\xBB\xBF"),
+        ] {
+            for known in [None, Some(Encoding::ShiftJis), Some(Encoding::EucJp)] {
+                let decoded = decode(bytes.to_vec(), known).unwrap();
+                assert_eq!(decoded.encoding, Encoding::Utf8WithMark);
+                assert_eq!(decoded.text, text);
+                assert_eq!(decoded.encoding.encode(text).unwrap(), bytes);
+            }
+        }
     }
 
     #[test]
@@ -337,10 +339,10 @@ mod tests {
     #[test]
     fn names_the_character_that_the_encoding_does_not_have() {
         for encoding in JAPANESE {
-            assert_eq!(encoding.encode("日本 😀", false), Err('😀'));
+            assert_eq!(encoding.encode("日本 😀"), Err('😀'));
             // The encoders would replace the signs with `\` and `－`.
-            assert_eq!(encoding.encode("¥100", false), Err('¥'));
-            assert_eq!(encoding.encode("日−本", false), Err('−'));
+            assert_eq!(encoding.encode("¥100"), Err('¥'));
+            assert_eq!(encoding.encode("日−本"), Err('−'));
         }
     }
 }
