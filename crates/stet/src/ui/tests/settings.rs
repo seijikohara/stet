@@ -117,3 +117,34 @@ fn the_return_key_adds_a_term_and_keeps_the_dialog(cx: &mut TestAppContext) {
     scene.click_name("Remove whitelist");
     assert_eq!(terms(&mut scene), ["master"]);
 }
+
+#[gpui_kit::test]
+fn the_close_shortcut_keeps_the_settings_and_the_documents(cx: &mut TestAppContext) {
+    let files = [("a.md", "One.\n"), ("b.md", "Two.\n")];
+    for documents in 0..=files.len() {
+        let mut scene = Scene::new(cx, &files);
+        let names: Vec<_> = files[..documents].iter().map(|(name, _)| *name).collect();
+        for (name, text) in &files[..documents] {
+            scene.open(name, text);
+        }
+        scene.press("cmd-,");
+        // The search, a page in the list, and the controls of the page.
+        for keys in ["", "tab", "tab tab tab", "shift-tab"] {
+            scene.press(keys);
+            scene.press("cmd-w");
+            assert!(is_open(&mut scene), "{keys:?}");
+            assert_eq!(scene.names(), names, "{keys:?}");
+        }
+        scene.click_name("Review");
+        scene.press("cmd-w");
+        assert!(is_open(&mut scene));
+        assert_eq!(scene.names(), names);
+        // The shortcut closes the document again after the dialog.
+        scene.press("escape");
+        assert!(!is_open(&mut scene));
+        if documents > 0 {
+            scene.press("cmd-w");
+            assert_eq!(scene.names().len(), documents - 1);
+        }
+    }
+}
