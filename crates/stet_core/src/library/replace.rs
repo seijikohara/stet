@@ -105,7 +105,8 @@ impl FileReplacement {
         if old.text() != self.text {
             return Err(Error::ChangedOnDisk(self.path.to_path_buf()));
         }
-        let change = FileChange::new(self.path.to_path_buf(), old, &self.replacements);
+        let edit = self.edit_for(old.format.encoding, Selection::default());
+        let change = FileChange::new(self.path.to_path_buf(), old, &edit.replacements);
         change.apply()?;
         Ok(change)
     }
@@ -114,14 +115,22 @@ impl FileReplacement {
     /// the document changed after the search.
     pub fn edit(&self, document: &Document) -> Option<(Edit, FileChange)> {
         (document.text() == self.text).then(|| {
-            let edit = Edit {
-                selection: document.selection().after(&self.replacements),
-                replacements: self.replacements.clone(),
-            };
+            let selection = document.selection().after(&self.replacements);
+            let edit = self.edit_for(document.format().encoding, selection);
             let path = self.path.to_path_buf();
-            let change = FileChange::new(path, document.contents(), &self.replacements);
+            let change = FileChange::new(path, document.contents(), &edit.replacements);
             (edit, change)
         })
+    }
+
+    /// Returns the edit with the signs of an encoding. The undo compares the file with the
+    /// same text.
+    fn edit_for(&self, encoding: Encoding, selection: Selection) -> Edit {
+        let edit = Edit {
+            replacements: self.replacements.clone(),
+            selection,
+        };
+        edit.adapted(encoding).into_owned()
     }
 }
 
@@ -277,6 +286,29 @@ mod tests {
         fs::write(folder.path("a.md"), &bytes).unwrap();
         assert!(matches!(files[0].apply(), Err(Error::UncertainEncoding(_))));
         assert_eq!(fs::read(folder.path("a.md")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_new_text_gets_the_form_of_the_encoding() {
+        let folder = Folder::new(&[("a.md", "job です"), ("b.md", "")]);
+        let bytes = shift_jis("job です");
+        fs::write(folder.path("b.md"), &bytes).unwrap();
+        let files = plan(&folder, &query("job"), "1¢〜2¢");
+        let change = files[0].apply().unwrap();
+        assert_eq!(folder.read("a.md"), "1¢〜2¢ です");
+        change.undo().unwrap();
+        let change = files[1].apply().unwrap();
+        let changed = shift_jis("1￠～2￠ です");
+        assert_eq!(fs::read(folder.path("b.md")).unwrap(), changed);
+        change.undo().unwrap();
+        assert_eq!(fs::read(folder.path("b.md")).unwrap(), bytes);
+
+        let mut document = Document::new(Contents::from_bytes(bytes).unwrap());
+        let (edit, change) = files[1].edit(&document).unwrap();
+        document.apply(&edit);
+        assert_eq!(document.contents().to_bytes().unwrap(), changed);
+        document.apply(&change.undo_edit(&document).unwrap());
+        assert_eq!(document.text(), "job です");
     }
 
     #[test]

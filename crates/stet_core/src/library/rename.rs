@@ -308,7 +308,10 @@ mod tests {
     use std::{os::unix::fs::PermissionsExt as _, process::Command};
 
     use super::*;
-    use crate::library::testing::Folder;
+    use crate::{
+        document::{Encoding, Format},
+        library::testing::Folder,
+    };
 
     fn rename(folder: &Folder, from: &str, to: &str) -> Rename {
         let index = folder.open().index();
@@ -537,6 +540,29 @@ mod tests {
             renamed.undo().unwrap();
             check_old_files(&folder);
         }
+    }
+
+    #[test]
+    fn a_link_never_gets_a_similar_character() {
+        let folder = Folder::new(&[("a.md", ""), ("b.md", "")]);
+        let format = Format {
+            encoding: Encoding::ShiftJis,
+            ..Format::default()
+        };
+        let page = Contents::new("これは[リンク](a.md)", format);
+        let bytes = page.to_bytes().unwrap();
+        fs::write(folder.path("b.md"), &bytes).unwrap();
+        // Shift_JIS has only the character `～` for the same sign.
+        let failure = rename(&folder, "a.md", "1〜2.md").apply().unwrap_err();
+        assert!(matches!(
+            failure.error,
+            Error::Unencodable {
+                character: '〜',
+                ..
+            }
+        ));
+        assert!(folder.path("a.md").exists() && failure.partial.is_none());
+        assert_eq!(fs::read(folder.path("b.md")).unwrap(), bytes);
     }
 
     #[test]

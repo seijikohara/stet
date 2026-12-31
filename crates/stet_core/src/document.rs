@@ -381,6 +381,7 @@ impl Document {
     }
 
     fn record(&mut self, edit: &Edit, origin: Origin) {
+        let edit = &*edit.adapted(self.contents.format.encoding);
         let first = self.contents.format.line_ending;
         let text = Tracked {
             body: &mut self.contents.body,
@@ -545,6 +546,67 @@ mod tests {
         assert_eq!(document.text(), "hello!");
         document.undo();
         assert_eq!(document.text(), "hello");
+    }
+
+    /// The signs of an input method, and the signs of Shift_JIS and EUC-JP.
+    const SIGNS: (&str, &str) = ("〜—‖−¢£¬", "～―∥－￠￡￢");
+
+    fn japanese(text: &str, encoding: Encoding) -> Document {
+        let format = Format {
+            encoding,
+            ..Format::default()
+        };
+        Document::new(Contents::new(text, format))
+    }
+
+    #[test]
+    fn typed_signs_get_the_form_of_the_encoding() {
+        // The bytes of the text decide the encoding.
+        let old = "これは入力";
+        for encoding in [Encoding::ShiftJis, Encoding::EucJp] {
+            let mut document = japanese(old, encoding);
+            type_each(&mut document, SIGNS.0);
+            type_each(&mut document, "a");
+            let text = format!("{}a{old}", SIGNS.1);
+            assert_eq!(document.text(), text);
+            assert_eq!(document.selection().head, text.len() - old.len());
+            // A file with the bytes has the same text as the document.
+            let bytes = document.contents().to_bytes().unwrap();
+            assert_eq!(Contents::from_bytes(bytes).unwrap().text(), text);
+            document.undo();
+            assert_eq!(document.text(), old);
+            document.redo();
+            assert_eq!(document.text(), text);
+        }
+        let mut document = document("");
+        document.insert(SIGNS.0);
+        assert_eq!(document.text(), SIGNS.0);
+    }
+
+    #[test]
+    fn a_sign_with_more_bytes_moves_the_selection() {
+        let mut document = japanese("one two", Encoding::ShiftJis);
+        document.apply(&Edit {
+            replacements: vec![Replacement::new(0..3, "¢1¢"), Replacement::new(4..7, "£2")],
+            selection: Selection {
+                anchor: "¢1¢ £".len(),
+                head: "¢1".len(),
+            },
+        });
+        assert_eq!(document.text(), "￠1￠ ￡2");
+        assert_eq!(document.selected_text(), "￠ ￡");
+        assert!(document.selection().is_reversed());
+        document.undo();
+        assert_eq!(document.text(), "one two");
+
+        // The input method selects a part of its text.
+        document.go(Motion::DocumentEnd, false);
+        document.replace_and_mark(None, "¢〜b", Some(1..2));
+        assert_eq!(document.selected_text(), "～");
+        assert_eq!(document.marked(), Some(7.."one two￠～b".len()));
+        document.replace(None, "¢〜");
+        assert_eq!(document.text(), "one two￠～");
+        assert_eq!(document.marked(), None);
     }
 
     #[test]

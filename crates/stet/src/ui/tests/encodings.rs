@@ -88,6 +88,25 @@ fn a_character_that_the_encoding_does_not_have_stops_the_save(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn the_signs_of_an_input_method_do_not_stop_the_save(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    let bytes = encoded(NOTE, Encoding::ShiftJis);
+    scene.open_bytes("a.md", &bytes);
+    // The sign `¢` has fewer bytes in UTF-8 than the one of Shift_JIS.
+    scene.input("10¢〜20¢");
+    scene.input("、");
+    let text = format!("10￠～20￠、{NOTE}");
+    assert_eq!(scene.text(), text);
+    assert_eq!(scene.bytes("a.md"), encoded(&text, Encoding::ShiftJis));
+    assert!(!scene.tab(Tab::is_modified));
+    while scene.tab(|tab, cx| tab.editor().read(cx).document().can_undo()) {
+        scene.press("cmd-z");
+    }
+    assert_eq!(scene.text(), NOTE);
+    assert_eq!(scene.bytes("a.md"), bytes);
+}
+
+#[gpui_kit::test]
 fn the_command_converts_a_document(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("z.md", "")]);
     scene.change(|values| values.saves_automatically = false);

@@ -1,8 +1,11 @@
 //! Changes of a text.
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
-use super::body::{Body, LineEnding};
+use super::{
+    Encoding,
+    body::{Body, LineEnding},
+};
 
 /// The insertion point and the selection, in bytes of the text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -133,6 +136,38 @@ pub struct Edit {
     pub replacements: Vec<Replacement>,
     /// The selection after the edit.
     pub selection: Selection,
+}
+
+impl Edit {
+    /// Returns the edit with the signs that `encoding` has for the same characters of JIS.
+    /// The document then has the same text as its file. The text of a file stays as it is.
+    pub(crate) fn adapted(&self, encoding: Encoding) -> Cow<'_, Self> {
+        let is_adapted = |new: &Replacement| {
+            new.is_from_file() || matches!(encoding.adapt(&new.text), Cow::Borrowed(_))
+        };
+        if self.replacements.iter().all(is_adapted) {
+            return Cow::Borrowed(self);
+        }
+        let mut edit = self.clone();
+        let (mut added, mut removed) = (0, 0);
+        for new in &mut edit.replacements {
+            let start = new.range.start + added - removed;
+            added += new.text.len();
+            removed += new.range.len();
+            if new.is_from_file() {
+                continue;
+            }
+            // Some of the new signs have more bytes, so the text after them moves.
+            let growth = |index: usize| {
+                let before = &new.text[..new.text.floor_char_boundary(index.saturating_sub(start))];
+                encoding.adapt(before).len() - before.len()
+            };
+            edit.selection.anchor += growth(self.selection.anchor);
+            edit.selection.head += growth(self.selection.head);
+            new.text = encoding.adapt(&new.text).into_owned();
+        }
+        Cow::Owned(edit)
+    }
 }
 
 /// Returns the position of `index` after the replacements. `passes_insertion`

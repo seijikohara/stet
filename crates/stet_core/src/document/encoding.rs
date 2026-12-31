@@ -19,6 +19,18 @@ const JAPANESE: [Encoding; 2] = [Encoding::ShiftJis, Encoding::EucJp];
 /// The full-width hiragana and katakana. A Japanese sentence contains some of them.
 const KANA: RangeInclusive<char> = 'ぁ'..='ヶ';
 
+/// Two characters of Unicode for one character of JIS. The input methods and the keyboards
+/// of macOS write the first one. Shift_JIS and EUC-JP have only the second one.
+const SAME_SIGNS: [(char, char); 7] = [
+    ('\u{301C}', '\u{FF5E}'), // 〜 ～
+    ('\u{2014}', '\u{2015}'), // — ―
+    ('\u{2016}', '\u{2225}'), // ‖ ∥
+    ('\u{2212}', '\u{FF0D}'), // − －
+    ('\u{00A2}', '\u{FFE0}'), // ¢ ￠
+    ('\u{00A3}', '\u{FFE1}'), // £ ￡
+    ('\u{00AC}', '\u{FFE2}'), // ¬ ￢
+];
+
 /// The rule that turns the bytes of a file into characters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Encoding {
@@ -64,6 +76,23 @@ impl Encoding {
             Self::Utf16Le => UTF_16_LE_MARK,
             Self::Utf16Be => UTF_16_BE_MARK,
             Self::Utf8 | Self::ShiftJis | Self::EucJp => b"",
+        }
+    }
+
+    /// Returns the text with the signs that the encoding has for the same characters of
+    /// JIS. The new signs have the same length in UTF-16, and at least the same length in
+    /// UTF-8.
+    pub(super) fn adapt(self, text: &str) -> Cow<'_, str> {
+        let other = |sign: char| {
+            let mut signs = SAME_SIGNS.iter();
+            signs.find_map(|(from, to)| (*from == sign).then_some(*to))
+        };
+        if JAPANESE.contains(&self) && text.contains(|sign| other(sign).is_some()) {
+            text.chars()
+                .map(|sign| other(sign).unwrap_or(sign))
+                .collect()
+        } else {
+            Cow::Borrowed(text)
         }
     }
 
