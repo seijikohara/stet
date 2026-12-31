@@ -14,7 +14,6 @@ pub(super) fn encoded(text: &str, encoding: Encoding) -> Vec<u8> {
     let format = Format {
         encoding,
         line_ending: LineEnding::CrLf,
-        ..Format::default()
     };
     Contents::new(text, format).to_bytes().unwrap()
 }
