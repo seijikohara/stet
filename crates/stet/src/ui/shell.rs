@@ -10,7 +10,7 @@ use gpui_kit::{
     App, AppContext as _, AsyncWindowContext, Context, Entity, ExternalPaths, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     Styled as _, Subscription, Task, Window,
-    component::{ActiveTheme as _, h_flex, v_flex},
+    component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
     px,
@@ -49,6 +49,9 @@ const DOCUMENT_WIDTH: f32 = 480.;
 /// The longest time in which macOS waits for the writes at the end of the app. The window
 /// does not react during this time, and a network folder can need much longer.
 const LAST_SAVE_LIMIT: Duration = Duration::from_secs(2);
+/// The time after which a closed dialog has returned the keyboard. GPUI Kit needs 250
+/// milliseconds.
+const DIALOG_EXIT: Duration = Duration::from_millis(300);
 /// The name that GPUI uses to show the area for dropped files.
 const DROP_GROUP: &str = "window";
 
@@ -112,6 +115,7 @@ impl Shell {
                 }
             }),
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
+            cx.on_focus_lost(window, Self::keep_focus),
             cx.subscribe_in(&workspace, window, Self::handle),
             cx.observe(&workspace, |_, _, cx| cx.notify()),
             cx.subscribe_in(&document, window, |this, _, request, window, cx| {
@@ -234,6 +238,35 @@ impl Shell {
             Some(tab) => tab.read(cx).editor().focus_handle(cx).focus(window, cx),
             None => self.focus.focus(window, cx),
         }
+    }
+
+    /// Moves the keyboard to the document after the element with the keyboard disappeared.
+    /// The shortcuts work only while an element of the window has the keyboard.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An open dialog keeps the keyboard itself.
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        if window.focused(cx).is_some() {
+            self.focus_document(window, cx);
+            // GPUI draws no frame for the new focus.
+            window.defer(cx, |window, _| window.refresh());
+            return;
+        }
+        // A dialog that closes returns the keyboard itself. The element that had the keyboard
+        // before the dialog can be gone.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(DIALOG_EXIT).await;
+            // The window can be closed.
+            let _ = this.update_in(cx, |this, window, cx| {
+                let focused = window.focused(cx);
+                let is_visible = focused.is_some_and(|focused| focused.is_rendered(window));
+                if !is_visible && !window.has_active_dialog(cx) {
+                    this.focus_document(window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Shows the state of the document in the title of the window and in the Dock.

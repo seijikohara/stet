@@ -4,6 +4,7 @@ mod conflicts;
 mod encodings;
 mod export;
 mod files;
+mod focus;
 mod held_keys;
 mod links;
 mod lists;
@@ -242,6 +243,8 @@ fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Shell>) {
     let window = cx.add_window(|window, cx| {
         let view = cx.new(|cx| Shell::new(window, cx));
         shell = Some(view.clone());
+        // Only an active window reports that the keyboard moved.
+        window.activate_window();
         Root::new(view, window, cx)
     });
     (window.into(), shell.unwrap())
