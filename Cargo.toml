@@ -23,6 +23,7 @@ anyhow = "1"
 base64 = "0.23"
 block2 = "0.6"
 chardetng = "1"
+dispatch2 = { version = "0.3", default-features = false, features = ["objc2", "std"] }
 # Without the feature, the encoder compares each kanji with a complete table. A save then
 # needs a long time in a long document.
 encoding_rs = { version = "0.8", features = ["fast-kanji-encode"] }

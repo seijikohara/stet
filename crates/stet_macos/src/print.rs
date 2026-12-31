@@ -4,21 +4,24 @@
 //! macOS then divides the page into sheets of paper.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     ffi::c_void,
     path::{Path, PathBuf},
     ptr,
+    sync::{Mutex, PoisonError},
 };
 
+use dispatch2::{DispatchQueue, MainThreadBound};
 use objc2::{
-    ClassType as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    AnyThread as _, ClassType as _, DefinedClass as _, MainThreadMarker, MainThreadOnly,
+    Message as _, define_class, msg_send,
     rc::Retained,
-    runtime::{NSObjectProtocol, ProtocolObject},
+    runtime::{AnyObject, NSObjectProtocol, ProtocolObject},
     sel,
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSPrintInfo,
-    NSPrintJobSavingURL, NSPrintOperation, NSPrintSaveJob, NSWindow,
+    NSPrintJobSavingURL, NSPrintSaveJob, NSWindow,
 };
 use objc2_foundation::{NSCopying as _, NSError, NSObject, NSPoint, NSRect, NSString};
 use objc2_web_kit::{
@@ -45,8 +48,8 @@ pub enum PrintTarget {
 /// The page cannot run scripts. The caller must also prevent requests of the page, for
 /// example with a content security policy. The colors are those of a light screen.
 ///
-/// `finish` receives `false` if the user cancels the dialog. AppKit calls it from the
-/// event loop on the main thread. Call the function on the main thread.
+/// `finish` receives `false` if the user cancels the dialog. The event loop of the main
+/// thread calls it. Call the function on the main thread.
 pub fn print_html(
     html: &str,
     title: &str,
@@ -85,12 +88,14 @@ pub fn print_html(
             target,
             finish: Cell::new(Some(Box::new(finish))),
             this: RefCell::new(None),
+            end: OnceCell::new(),
         },
         main_thread,
     );
     // The view and AppKit have only weak references to the job.
     job.ivars().this.replace(Some(job.clone()));
-    // SAFETY: The job lives until it calls `finish`, and it then removes the delegate.
+    // SAFETY: The job lives at least until it calls `finish`, and it then removes the
+    // delegate.
     unsafe {
         web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*job)));
         web.loadHTMLString_baseURL(&NSString::from_str(html), None);
@@ -116,8 +121,10 @@ struct Job {
     title: Retained<NSString>,
     target: PrintTarget,
     finish: Cell<Option<Finish>>,
-    /// Keeps the job until its end.
+    /// Keeps the job until the print operation starts. `end` then keeps it.
     this: RefCell<Option<Retained<PrintJob>>>,
+    /// AppKit has only a weak reference to the receiver.
+    end: OnceCell<Retained<PrintEnd>>,
 }
 
 define_class!(
@@ -150,23 +157,44 @@ define_class!(
             self.finish(Err("WebKit stopped while it drew the page".to_owned()));
         }
     }
+);
 
-    impl PrintJob {
+/// The job that waits for the end of its print operation.
+type WaitingJob = Mutex<Option<MainThreadBound<Retained<PrintJob>>>>;
+
+define_class!(
+    // AppKit reports the end on another thread, so the class cannot be a part of the job.
+    //
+    // SAFETY: `NSObject` has no rules for its subclasses, and the class has no `Drop`.
+    #[unsafe(super(NSObject))]
+    #[ivars = WaitingJob]
+    struct PrintEnd;
+
+    impl PrintEnd {
         #[unsafe(method(printOperationDidRun:success:contextInfo:))]
-        fn did_run(&self, _: &NSPrintOperation, is_done: bool, _: *mut c_void) {
-            self.finish(match &self.ivars().target {
-                // AppKit reports a canceled dialog in the same way as an error, and it
-                // explains an error itself.
-                PrintTarget::Printer => Ok(is_done),
-                PrintTarget::Pdf(_) if is_done => Ok(true),
-                PrintTarget::Pdf(file) => Err(format!(
-                    "macOS cannot write {}. Check the permissions of the folder",
-                    file.display()
-                )),
+        fn did_run(&self, _: *mut AnyObject, is_done: bool, _: *mut c_void) {
+            // The main thread can release the job, and thus its receiver, before the
+            // method returns.
+            let _this = self.retain();
+            let job = self.ivars().lock();
+            let job = job.unwrap_or_else(PoisonError::into_inner).take();
+            DispatchQueue::main().exec_async(move || {
+                if let Some((job, main_thread)) = job.zip(MainThreadMarker::new()) {
+                    job.into_inner(main_thread).did_print(is_done);
+                }
             });
         }
     }
 );
+
+impl PrintEnd {
+    fn new(job: Retained<PrintJob>, main_thread: MainThreadMarker) -> Retained<Self> {
+        let job = MainThreadBound::new(job, main_thread);
+        let this = Self::alloc().set_ivars(Mutex::new(Some(job)));
+        // SAFETY: `init` of `NSObject` has this signature.
+        unsafe { msg_send![super(this), init] }
+    }
+}
 
 impl PrintJob {
     fn new(job: Job, main_thread: MainThreadMarker) -> Retained<Self> {
@@ -178,8 +206,13 @@ impl PrintJob {
     /// Prints the page after WebKit loaded it.
     fn run(&self) {
         let job = self.ivars();
+        let Some(this) = job.this.take() else {
+            return;
+        };
+        let end = job.end.get_or_init(|| PrintEnd::new(this, self.mtm()));
         // SAFETY: The main thread owns all objects. `did_run` has the signature that AppKit
-        // expects for the selector, and the job lives until its call.
+        // expects for the selector. The receiver keeps the job, which keeps the receiver,
+        // until its call.
         unsafe {
             let operation = job.web.printOperationWithPrintInfo(&job.info);
             operation.setJobTitle(Some(&job.title));
@@ -192,13 +225,28 @@ impl PrintJob {
             }
             operation.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
                 &job.window,
-                Some(self.as_ref()),
+                Some(end.as_ref()),
                 Some(sel!(printOperationDidRun:success:contextInfo:)),
                 ptr::null_mut(),
             );
         }
     }
 
+    /// Reports the end of the print operation.
+    fn did_print(&self, is_done: bool) {
+        self.finish(match &self.ivars().target {
+            // AppKit reports a canceled dialog in the same way as an error, and it
+            // explains an error itself.
+            PrintTarget::Printer => Ok(is_done),
+            PrintTarget::Pdf(_) if is_done => Ok(true),
+            PrintTarget::Pdf(file) => Err(format!(
+                "macOS cannot write {}. Check the permissions of the folder",
+                file.display()
+            )),
+        });
+    }
+
+    /// Passes the first result to the caller. A started print operation keeps the job.
     fn finish(&self, result: Result<bool, String>) {
         let job = self.ivars();
         // The reference of the caller ends after the function.
