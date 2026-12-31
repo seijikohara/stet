@@ -469,9 +469,11 @@ Click **Open as …** next to the correct text.
 - **Rare letters in UTF-8:** Stet can also ask about a file in UTF-8, such as a short text with `ș`. Click **Open as UTF-8**.
 - **Folder:** The folder search, a replacement in the folder, and the correction of links include an uncertain file only after you select its encoding.
 - **Remembered encoding:** Stet remembers an encoding after you select it, and after you convert a file to UTF-8. Stet also remembers the encoding when Stet writes a file, and the new bytes do not decide the encoding. The list has the last 500 files.
-- **Changes by another app:** If another app changes the file, Stet finds the encoding again. If the new bytes do not decide the encoding, Stet asks again when you open the file. Stet also asks if a short text is valid in UTF-8 and in the remembered Japanese encoding.
+- **Changes by another app:** If another app changes the file, Stet finds the encoding again. If the new bytes do not decide the encoding, Stet asks again when you open the file.
+- **Remembered Japanese encoding:** Stet asks each time you open a short text that is valid in UTF-8 and in the remembered Japanese encoding. When Stet starts, an unchanged document of the last session opens in its previous encoding without a question.
+- **File without Japanese text:** If another app removes all Japanese text from a file, Stet keeps the Japanese encoding of the open document, or the remembered one. The next text of the other app can have the same encoding.
 - **Open document:** If another app changes the file of an open document, and the encoding is then uncertain, Stet keeps your text and shows a message. Click **Try again**, and select the encoding.
-- **Wrong selection:** To correct a selection, close the document, and open the document again. Stet asks again while the encoding is uncertain.
+- **Wrong selection:** To correct a selection, close the document, and open the document again. Stet asks again while the encoding is uncertain. After you select UTF-8, Stet asks again only if the text in UTF-8 has rare letters.
 
 #### Write in Shift_JIS or EUC-JP
 

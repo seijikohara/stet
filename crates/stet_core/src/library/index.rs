@@ -141,8 +141,8 @@ pub struct TagCount {
 }
 
 /// The encodings that the application knows for some files. The bytes of a file do not
-/// always decide its encoding. An entry has no effect after another application changed the
-/// file.
+/// always decide its encoding. After another application changed the file, a Japanese entry
+/// stays only for a file without Japanese text, or it makes a short text uncertain.
 pub type Encodings = HashMap<PathBuf, KnownEncoding>;
 
 /// The files of a folder at one time.

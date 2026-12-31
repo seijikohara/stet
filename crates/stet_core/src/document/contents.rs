@@ -157,8 +157,9 @@ impl Contents {
         Self::decode(read_bytes(path)?, known.map_or(Hint::None, Hint::Known))
     }
 
-    /// Reads a file. `known` decides the encoding only when the file still has the same bytes.
-    /// Returns the contents, and their encoding for the next call.
+    /// Reads a file. `known` decides the encoding when the file still has the same bytes. A
+    /// file with only ASCII characters also keeps the Japanese encoding of `known`. Returns the
+    /// contents, and their encoding for the next call.
     ///
     /// # Errors
     ///
@@ -215,7 +216,9 @@ impl Contents {
     ///
     /// Bytes that another encoding cannot read in the first lines also prevent the other
     /// encoding for the complete file. The sample ends with a line, because no character
-    /// contains the byte of a line break.
+    /// contains the byte of a line break. The first lines alone also decide whether the text can
+    /// be Chinese or Korean. If the complete file gives another answer, the user has to select
+    /// the encoding.
     fn start_shows_encoding(&self) -> bool {
         let text = self.text();
         if !self.format.encoding.is_japanese() || text.len() <= SAMPLE_LENGTH {

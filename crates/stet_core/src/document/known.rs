@@ -44,7 +44,8 @@ impl From<String> for Fingerprint {
 /// An encoding that the user selected, or that the application found or wrote.
 ///
 /// The encoding is valid only for the bytes with the fingerprint. Another application can
-/// write other bytes that the encoding also accepts, but with another meaning.
+/// write other bytes that the encoding also accepts, but with another meaning. For other
+/// bytes, a Japanese encoding stays only without Japanese text, or it adds a question.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KnownEncoding {
     /// The encoding.
