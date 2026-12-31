@@ -21,7 +21,7 @@ pub use self::{
 };
 use crate::{
     document::{Document, Edit, Replacement, Selection},
-    markdown::{Block, Markdown},
+    markdown::{Block, BlockKind, Markdown},
 };
 
 /// A block with its position in the text.
@@ -55,6 +55,18 @@ fn selected_blocks<'a>(
     let range = document.selection().range();
     (markdown.block_at(range.start)..=markdown.block_at(range.end))
         .map(|index| placed(markdown, index))
+}
+
+/// Returns whether a place in a block can have links and formats.
+fn accepts_marks(block: &Block, place: &Range<usize>) -> bool {
+    match &block.kind {
+        BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Table(_) | BlockKind::Blank => {
+            true
+        }
+        // The name before the title is not text.
+        BlockKind::CalloutTitle(title) => !title.text.is_empty() && title.text.start <= place.start,
+        _ => false,
+    }
 }
 
 /// Returns the position after the marks at the start of a line.
