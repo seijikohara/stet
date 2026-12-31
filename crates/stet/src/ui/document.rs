@@ -6,7 +6,11 @@ use gpui_kit::{
     Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window, canvas,
     component::{
-        self, ActiveTheme as _, Sizable as _, h_flex, input, menu::PopupMenuItem, tab::TabBar,
+        self, ActiveTheme as _, Selectable as _, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        h_flex, input,
+        menu::PopupMenuItem,
+        tab::TabBar,
         v_flex,
     },
     div,
@@ -366,20 +370,18 @@ impl DocumentPane {
         let is_open = state.open_note() == Some(place.index);
         let color = margin::color(note.is_kept, cx);
         let tab = tab.clone();
-        div()
-            .id(("mark", place.index))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(note.finding.reason.clone())
+        Button::new(("mark", place.index))
+            .ghost()
+            .selected(is_open)
+            // The keys for the findings reach the marks.
+            .tab_stop(false)
+            .accessibility_label(note.finding.reason.clone())
             .absolute()
             .left(px(place.left))
             .top(px(place.top))
             .size(px(margin::MARK_SIZE))
-            .rounded(cx.theme().radius)
+            .p_0()
             .occlude()
-            .cursor_pointer()
-            .when(is_open, |this| this.bg(color.opacity(0.12)))
-            .hover(|this| this.bg(color.opacity(0.12)))
             .child(margin::mark(note.kind(), color))
             .on_click(move |_, _, cx| {
                 tab.update(cx, |tab, cx| {

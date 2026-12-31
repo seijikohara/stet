@@ -398,6 +398,9 @@ fn a_mark_in_the_margin_opens_its_card(cx: &mut TestAppContext) {
     scene.click(("mark", 1_usize));
     scene.press("escape");
     assert_eq!(scene.tab(|tab, _| tab.open_note()), None);
+    // A click on a mark does not take the keyboard from the text.
+    scene.input("Now. ");
+    assert!(scene.text().contains("Now. The file is read"));
     scene.press("shift-cmd-r");
     scene.act(|window, _| assert!(window.try_find(("mark", 1_usize)).is_none()));
 }
