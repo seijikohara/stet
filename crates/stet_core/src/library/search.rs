@@ -348,11 +348,13 @@ mod tests {
         };
         let found = |text, encoding| {
             let pattern = Pattern::for_encoding(&regex(text), encoding).unwrap();
-            pattern.matches("1￡ 2§").collect::<Vec<_>>()
+            let text = "1￡ 2§";
+            let matches = pattern.matches(text).map(|range| &text[range]);
+            matches.collect::<Vec<_>>()
         };
         for encoding in [Encoding::ShiftJis, Encoding::EucJp] {
-            assert_eq!(found(r"\d£", encoding), [0..4]);
-            assert_eq!(found(r"\d[£-§]", encoding), [5..8]);
+            assert_eq!(found(r"\d£", encoding), ["1￡"]);
+            assert_eq!(found(r"\d[£-§]", encoding), ["2§"]);
         }
         assert!(found(r"\d£", Encoding::Utf8).is_empty());
         let error = Pattern::for_encoding(&regex("(£"), Encoding::ShiftJis);
