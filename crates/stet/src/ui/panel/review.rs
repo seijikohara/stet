@@ -4,7 +4,10 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, TestSupportExt as _, Window,
-    component::{ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, v_flex},
+    component::{
+        ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, empty::EmptyContent,
+        h_flex, v_flex,
+    },
     div,
     prelude::FluentBuilder as _,
 };
@@ -19,7 +22,7 @@ use crate::{
     ui::{
         card::keep_words,
         document::show_note,
-        elements::{Placeholder, caption, choice_focus, with_arrow_keys},
+        elements::{caption, choice_focus, empty, with_arrow_keys},
         list::{self, ListState, Rows, TALL_ROW_HEIGHT},
         margin,
     },
@@ -304,34 +307,42 @@ impl Rows for Review {
 impl Render for Review {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !Settings::get(cx).shows_review {
-            return Placeholder::new(IconName::SpellCheck, "The review is off")
-                .explanation("The document shows no marks.")
-                .action(
+            return empty(
+                IconName::SpellCheck,
+                "The review is off",
+                "The document shows no marks.",
+            )
+            .content(
+                EmptyContent::new().child(
                     Button::new("show-review")
                         .outline()
                         .small()
                         .label("Show the marks")
                         .on_click(dispatch(ToggleReview)),
-                )
-                .render(cx)
-                .into_any_element();
+                ),
+            )
+            .into_any_element();
         }
         let notes = self.tab(cx).map(|tab| tab.read(cx).notes().to_vec());
         let notes = notes.unwrap_or_default();
         if notes.is_empty() {
-            return Placeholder::new(IconName::Check, "No findings")
-                .explanation("The review has nothing to improve in this document.")
-                .render(cx)
-                .into_any_element();
+            return empty(
+                IconName::Check,
+                "No findings",
+                "The review has nothing to improve in this document.",
+            )
+            .into_any_element();
         }
         v_flex()
             .size_full()
             .child(self.render_filters(&notes, window, cx))
             .child(if self.rows.is_empty() {
-                Placeholder::new(IconName::Check, "No open findings")
-                    .explanation("You decided to keep all marked places.")
-                    .render(cx)
-                    .into_any_element()
+                empty(
+                    IconName::Check,
+                    "No open findings",
+                    "You decided to keep all marked places.",
+                )
+                .into_any_element()
             } else {
                 list::render(self, "findings", window, cx).into_any_element()
             })

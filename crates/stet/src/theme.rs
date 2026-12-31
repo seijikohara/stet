@@ -174,6 +174,7 @@ mod tests {
                     theme.link,
                     theme.red,
                     theme.yellow,
+                    theme.warning,
                 ];
                 for surface in surfaces {
                     for text in texts {
