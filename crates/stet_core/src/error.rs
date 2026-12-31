@@ -52,6 +52,21 @@ pub enum Error {
         /// The explanation of the operating system.
         source: io::Error,
     },
+    /// The operating system cannot write the file, and cannot delete the temporary file of
+    /// the save.
+    #[error(
+        "Stet cannot save {}: {source}. Stet also cannot delete its temporary file {}. Check \
+         the permissions of the folder, and delete the temporary file", path.display(),
+        temporary.display()
+    )]
+    Leftover {
+        /// The file.
+        path: PathBuf,
+        /// The explanation of the operating system.
+        source: io::Error,
+        /// The temporary file, which is next to the file.
+        temporary: PathBuf,
+    },
     /// The operating system cannot move the file or the folder.
     #[error("Stet cannot move {}: {source}. Check the permissions of both folders", path.display())]
     Move {

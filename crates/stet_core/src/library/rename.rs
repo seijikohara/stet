@@ -179,8 +179,8 @@ impl Rename {
     /// - [`Error::AlreadyExists`] when another file has the new name.
     /// - [`Error::ChangedOnDisk`] when a page changed after the index read it. Update
     ///   the library, and call [`Index::rename`] again.
-    /// - [`Error::Read`], [`Error::Move`], or [`Error::Write`] when the operating
-    ///   system refuses the step.
+    /// - [`Error::Read`], [`Error::Move`], [`Error::Write`], or [`Error::Leftover`] when
+    ///   the operating system refuses the step.
     pub fn apply(&self) -> Result<Renamed, RenameFailure> {
         let changes = self.edits.iter().map(|edit| {
             let contents = Contents::read(&edit.path)?;

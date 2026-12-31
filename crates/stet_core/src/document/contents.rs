@@ -4,10 +4,11 @@ use std::{
     fs,
     io::{self, Write as _},
     os::unix::fs::PermissionsExt as _,
-    path::{Path, PathBuf},
+    path::Path,
+    process::{Command, Stdio},
 };
 
-use tempfile::NamedTempFile;
+use tempfile::TempPath;
 
 use super::{
     body::{Body, LineEnding},
@@ -22,6 +23,12 @@ pub const TEMPORARY_PREFIX: &str = ".stet-";
 
 /// The permissions of a new file before the process applies its `umask`.
 const NEW_FILE_MODE: u32 = 0o666;
+
+/// The commands of macOS that remove the locks and the access control list of a file.
+const UNLOCK: [(&str, &str); 2] = [
+    ("/usr/bin/chflags", "nouchg,nouappnd"),
+    ("/bin/chmod", "-N"),
+];
 
 /// The properties of a file that its text does not contain.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -155,7 +162,8 @@ impl Contents {
     /// Returns [`Error::ChangedOnDisk`] when the file differs from `expected`,
     /// [`Error::Unencodable`] when the encoding does not have a character, and
     /// [`Error::Write`] when the operating system cannot write the file. The file stays as
-    /// it was.
+    /// it was. The error is [`Error::Leftover`] when the function also cannot delete its
+    /// temporary file.
     pub fn write(&self, path: &Path, expected: Option<&Self>) -> Result<(), Error> {
         let failed = |source| Error::Write {
             path: path.to_owned(),
@@ -172,27 +180,50 @@ impl Contents {
             return Err(Error::ChangedOnDisk(path.to_owned()));
         }
         let bytes = self.bytes_for(path)?;
-        replace_file(&bytes, path, target).map_err(failed)
+        if let Some(target) = &target {
+            check_writable(target).map_err(failed)?;
+        }
+        let destination = target.as_deref().unwrap_or(path);
+        let temporary = temporary_file(destination).map_err(failed)?;
+        let (source, temporary) = match fill(&temporary, &bytes, target.as_deref()) {
+            Ok(()) => match temporary.persist(destination) {
+                Ok(()) => return Ok(()),
+                Err(error) => (error.error, error.path),
+            },
+            Err(source) => (source, temporary),
+        };
+        Err(clean_up(path, source, temporary))
     }
 
     /// Returns [`Error::Write`] when the user may not write a file, or may not create a
     /// file in its folder. The function does not change the file.
     pub(crate) fn check_access(path: &Path) -> Result<(), Error> {
-        let check = || {
+        let create = || {
             let target = fs::canonicalize(path)?;
-            fs::OpenOptions::new().write(true).open(&target)?;
-            // The value deletes the file immediately.
-            temporary_file(&target).map(drop)
+            check_writable(&target)?;
+            temporary_file(&target)
         };
-        check().map_err(|source| Error::Write {
+        let temporary = create().map_err(|source| Error::Write {
             path: path.to_owned(),
             source,
+        })?;
+        let name = temporary.to_path_buf();
+        delete(temporary).map_err(|source| Error::Leftover {
+            path: path.to_owned(),
+            source,
+            temporary: name,
         })
     }
 }
 
+/// Returns an error when the user may not write a file. A locked file must not get a
+/// temporary copy, because the copy has the same lock.
+fn check_writable(target: &Path) -> io::Result<()> {
+    fs::OpenOptions::new().write(true).open(target).map(drop)
+}
+
 /// Creates an empty file next to `target`.
-fn temporary_file(target: &Path) -> io::Result<NamedTempFile> {
+fn temporary_file(target: &Path) -> io::Result<TempPath> {
     let folder = target
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty())
@@ -201,25 +232,55 @@ fn temporary_file(target: &Path) -> io::Result<NamedTempFile> {
         .prefix(TEMPORARY_PREFIX)
         .permissions(fs::Permissions::from_mode(NEW_FILE_MODE))
         .tempfile_in(folder)
+        .map(tempfile::NamedTempFile::into_temp_path)
 }
 
-fn replace_file(bytes: &[u8], path: &Path, existing: Option<PathBuf>) -> io::Result<()> {
-    let target = existing.as_deref().unwrap_or(path);
-    let temporary = temporary_file(target)?;
-    if existing.is_some() {
+/// Writes the new bytes into the temporary file. The file gets the properties of
+/// `existing`.
+fn fill(temporary: &Path, bytes: &[u8], existing: Option<&Path>) -> io::Result<()> {
+    if let Some(existing) = existing {
         // On macOS, the copy includes the permissions, the extended
-        // attributes, and the access control list.
-        fs::copy(target, temporary.path())?;
+        // attributes, the locks, and the access control list.
+        fs::copy(existing, temporary)?;
     }
-    // A read-only file has a read-only copy, so this step fails.
     let mut file = fs::OpenOptions::new()
         .write(true)
         .truncate(true)
-        .open(temporary.path())?;
+        .open(temporary)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
-    temporary.persist(target)?;
-    Ok(())
+    file.sync_all()
+}
+
+/// Deletes the temporary file of a failed save, and returns the error of the save.
+fn clean_up(path: &Path, source: io::Error, temporary: TempPath) -> Error {
+    let path = path.to_owned();
+    let name = temporary.to_path_buf();
+    match delete(temporary) {
+        Ok(()) => Error::Write { path, source },
+        Err(_) => Error::Leftover {
+            path,
+            source,
+            temporary: name,
+        },
+    }
+}
+
+/// Deletes a temporary file. The access control list of the original file, or of the
+/// folder, can prevent the first attempt.
+fn delete(temporary: TempPath) -> io::Result<()> {
+    let path = temporary.to_path_buf();
+    if temporary.close().is_ok() {
+        return Ok(());
+    }
+    for (program, change) in UNLOCK {
+        // The second attempt shows whether the commands had an effect.
+        let _ = Command::new(program)
+            .arg(change)
+            .arg(&path)
+            .stderr(Stdio::null())
+            .status();
+    }
+    fs::remove_file(path)
 }
 
 #[cfg(test)]
@@ -397,5 +458,67 @@ mod tests {
         assert!(matches!(result, Err(Error::Write { .. })));
         assert_eq!(fs::read(&path).unwrap(), b"old");
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    /// Runs a program of macOS that changes the protection of a file.
+    fn protect(program: &str, change: &[&str], path: &Path) {
+        let status = Command::new(program).args(change).arg(path).status();
+        assert!(status.unwrap().success(), "{change:?}");
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_file_beside_a_protected_file() {
+        const LIST: &str = "/bin/chmod";
+        const FLAGS: &str = "/usr/bin/chflags";
+        for (program, change, is_folder) in [
+            (FLAGS, &["uchg"][..], false),
+            (FLAGS, &["uappnd"], false),
+            (LIST, &["+a", "everyone deny delete"], false),
+            (LIST, &["+a", "everyone deny write"], false),
+            // The files of the folder get the list of the folder.
+            (LIST, &["+a", "everyone deny delete,file_inherit"], true),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("a.md");
+            fs::write(&path, "old").unwrap();
+            let protected = if is_folder { folder.path() } else { &path };
+            protect(program, change, protected);
+            let result = contents("new").write(&path, None);
+            let names: Vec<_> = fs::read_dir(folder.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            // The end of the test deletes the folder.
+            for name in &names {
+                protect(FLAGS, &["nouchg,nouappnd"], &folder.path().join(name));
+                protect(LIST, &["-N"], &folder.path().join(name));
+            }
+            protect(LIST, &["-N"], folder.path());
+            assert!(matches!(result, Err(Error::Write { .. })), "{change:?}");
+            assert_eq!(names, ["a.md"], "{change:?}");
+            assert_eq!(fs::read(&path).unwrap(), b"old", "{change:?}");
+        }
+    }
+
+    #[test]
+    fn the_error_names_a_file_that_stays() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.md");
+        let temporary = temporary_file(&path).unwrap();
+        let name = temporary.to_path_buf();
+        let mode = |mode| fs::set_permissions(folder.path(), fs::Permissions::from_mode(mode));
+        mode(0o555).unwrap();
+        let error = clean_up(&path, io::ErrorKind::PermissionDenied.into(), temporary);
+        mode(0o755).unwrap();
+        assert!(name.exists());
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Stet cannot save {}: permission denied. Stet also cannot delete its temporary \
+                 file {}. Check the permissions of the folder, and delete the temporary file",
+                path.display(),
+                name.display()
+            )
+        );
     }
 }
