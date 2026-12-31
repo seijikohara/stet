@@ -218,6 +218,23 @@ fn quotes_and_callouts() {
 }
 
 #[test]
+fn a_name_below_the_first_line_belongs_to_a_quote() {
+    for (text, name) in [
+        (">\n> [!NOTE]\n> a", "[!NOTE]"),
+        (">\n> [!info] A\n> a", "[!info] A"),
+        (">\r\n> [!info]\r\n> a", "[!info]"),
+    ] {
+        let paragraph = format!("> p: {name}/a");
+        assert_eq!(outline(text), ["> blank: ".to_owned(), paragraph], "{text}");
+    }
+    // The first line of the inner quote has the name.
+    assert_eq!(
+        outline(">\n> > [!info]\n> > a\n")[1],
+        "> Other> title(Info): [!info]"
+    );
+}
+
+#[test]
 fn callouts_with_other_names() {
     assert_eq!(
         outline("> [!info]\n> a\n> - b\n\n> [!my-TYPE]-\n> # c\n\n> [!注意]+  A **b** #\n"),

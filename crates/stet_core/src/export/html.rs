@@ -756,6 +756,10 @@ mod tests {
                  <tr><td style=\"text-align: right\"><em>1</em></td><td></td></tr>\n</table>\n",
             ),
             (
+                ">\n> [!NOTE]\n> a\n",
+                "<blockquote>\n<p>[!NOTE]\na</p>\n</blockquote>\n",
+            ),
+            (
                 "> [!NOTE]\n> a\n",
                 "<blockquote class=\"callout note\">\n<p><strong>Note</strong></p>\n\
                  <p>a</p>\n</blockquote>\n",

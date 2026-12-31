@@ -33,15 +33,16 @@ pub(super) fn find(text: &str, options: Options) -> Vec<Heading> {
     if !text.contains("[!") {
         return Vec::new();
     }
-    let mut is_start = false;
+    let mut quote = None;
     let mut headings = Vec::new();
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
-        let is_first = std::mem::replace(
-            &mut is_start,
-            matches!(event, Event::Start(Tag::BlockQuote(None))),
-        );
-        // A line of `-` signs below the name makes a heading.
-        if is_first && matches!(event, Event::Start(Tag::Paragraph | Tag::Heading { .. })) {
+        let is_quote = matches!(event, Event::Start(Tag::BlockQuote(None)));
+        let start = std::mem::replace(&mut quote, is_quote.then_some(range.start));
+        // Only the first line of a quote can have the name. A line of `-` signs below the
+        // name makes a heading.
+        if start.is_some_and(|start| !text[start..range.start].contains('\n'))
+            && matches!(event, Event::Start(Tag::Paragraph | Tag::Heading { .. }))
+        {
             headings.extend(heading(text, range.start));
         }
     }
