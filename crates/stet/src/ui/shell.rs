@@ -576,12 +576,13 @@ impl Shell {
     /// Returns whether macOS can end the app now. The app writes the documents before the
     /// function returns, so a logout does not stop because of a save. Only a save that
     /// needs more than two seconds stops the logout. A replacement in the folder stops
-    /// after its current file.
+    /// after its current file, and a rename continues to its end.
     ///
     /// If the function returns `false`, the window shows a question or a problem, or it
     /// closes after the last save.
     pub fn can_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // All files share the limit. A document cannot save its text during a replacement.
+        // All files share the limit. A document cannot save its text while a command changes
+        // its file.
         let deadline = cx.background_executor().now() + LAST_SAVE_LIMIT;
         self.workspace.update(cx, |workspace, cx| {
             workspace.stop_changes_before(deadline, cx);

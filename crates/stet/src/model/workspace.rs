@@ -21,7 +21,7 @@ use stet_core::{
 };
 use stet_macos::FolderWatcher;
 
-use self::changes::{FileCommand, LastChange, Outcome};
+use self::changes::{FileCommand, LastChange};
 use super::{
     after_save,
     kept::Kept,
@@ -127,7 +127,7 @@ pub struct Workspace {
     /// The last command that changed files of the folder. Another folder removes it.
     last_change: Option<LastChange>,
     /// The commands that change files now.
-    commands: Vec<(FileCommand, Task<Outcome>)>,
+    commands: Vec<FileCommand>,
     /// The number of all commands until now. The next command gets it as its `id`.
     command_count: usize,
     refresh: Task<()>,
@@ -811,7 +811,7 @@ impl Workspace {
         };
         // Every document of the folder can have a new link that the plan does not contain.
         let tabs = self.files_in(library.index().root(), cx);
-        after_save(tabs.clone(), window, cx, move |_, is_saved, _, cx| {
+        after_save(tabs.clone(), window, cx, move |this, is_saved, _, cx| {
             if !is_saved {
                 let title = format!("Stet cannot rename {}", format::name(&from));
                 Self::explain_problem(title, &tabs, cx);
@@ -824,13 +824,11 @@ impl Workspace {
             for tab in &tabs {
                 tab.update(cx, Tab::hold);
             }
-            let moving = cx.background_spawn({
-                let library = library.clone();
-                async move { operation(&library, &saved) }
-            });
-            cx.spawn(async move |this, cx| {
-                let result = moving.await;
-                let _ = this.update(cx, |this, cx| {
+            let old = library.clone();
+            // A stopped rename would leave links to the old name, so it ignores the control.
+            this.start_command(
+                move |_| operation(&old, &saved),
+                move |this, result, cx| {
                     let is_same_folder = this.root() == Some(library.index().root());
                     // A finished undo leaves nothing to take back.
                     let (state, error) = match result {
@@ -870,9 +868,9 @@ impl Workspace {
                         }
                         None => this.report(format!("Renamed {old} to {new}"), None, can_undo, cx),
                     }
-                });
-            })
-            .detach();
+                },
+                cx,
+            );
         });
     }
 

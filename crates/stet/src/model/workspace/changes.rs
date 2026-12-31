@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
     time::Instant,
 };
@@ -37,26 +38,18 @@ pub(super) enum LastChange {
     Rename(Arc<Renamed>),
 }
 
+/// Shows the result of a command in the window.
+type Finish = Box<dyn FnOnce(&mut Workspace, &mut Context<Workspace>)>;
+
 /// A command that changes files in the background.
 pub(super) struct FileCommand {
     id: usize,
-    kind: CommandKind,
-    /// Stops the command before its next file.
+    /// Asks the command to stop before its next file. A rename ignores it.
     control: Control,
-    /// The files that the command changes on the disk.
-    paths: Vec<PathBuf>,
-    /// The open documents of the files.
-    held: Vec<Entity<Tab>>,
-    /// The folder at the start of the command.
-    root: Option<PathBuf>,
+    /// Changes the files.
+    changing: Pin<Box<dyn Future<Output = Finish>>>,
     /// Informs the commands that wait for the end.
     waiting: Vec<oneshot::Sender<()>>,
-}
-
-enum CommandKind {
-    /// The numbers are the matches in each file.
-    Replace(HashMap<PathBuf, usize>),
-    Restore,
 }
 
 /// The result of a command that changed many files.
@@ -227,7 +220,10 @@ impl Workspace {
         if let Some(index) = self.index.clone() {
             operations.push(Operation::FindUncertain(index, query));
         }
-        self.change_files(CommandKind::Replace(counts), operations, outcome, cx);
+        let finish = move |this: &mut Self, outcome, is_same_folder, cx: &mut Context<Self>| {
+            this.finish_replacement(&counts, outcome, is_same_folder, cx);
+        };
+        self.change_files(operations, outcome, finish, cx);
     }
 
     fn finish_replacement(
@@ -295,7 +291,7 @@ impl Workspace {
                 }
             }
         }
-        self.change_files(CommandKind::Restore, operations, outcome, cx);
+        self.change_files(operations, outcome, Self::finish_restoring, cx);
     }
 
     fn finish_restoring(&mut self, outcome: Outcome, is_same_folder: bool, cx: &mut Context<Self>) {
@@ -321,12 +317,12 @@ impl Workspace {
     }
 
     /// Changes files in the background. The open documents do not write their files at the
-    /// same time.
+    /// same time. The third argument of `finish` is whether the folder is still the same.
     fn change_files(
         &mut self,
-        kind: CommandKind,
         operations: Vec<Operation>,
         outcome: Outcome,
+        finish: impl FnOnce(&mut Self, Outcome, bool, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let paths = operations.iter().filter_map(Operation::path);
@@ -336,75 +332,91 @@ impl Workspace {
         for tab in &held {
             tab.update(cx, Tab::hold);
         }
+        let root = self.root().map(Path::to_owned);
+        self.start_command(
+            move |control| run(operations, outcome, control),
+            move |this, outcome, cx| {
+                for tab in held {
+                    tab.update(cx, Tab::release);
+                }
+                this.files_changed(paths, cx);
+                let is_same_folder = this.root() == root.as_deref();
+                finish(this, outcome, is_same_folder, cx);
+            },
+            cx,
+        );
+    }
+
+    /// Runs `operation` in the background, and passes its result to `finish`. The app does
+    /// not quit during the operation.
+    pub(super) fn start_command<R: Send + 'static>(
+        &mut self,
+        operation: impl FnOnce(&Control) -> R + Send + 'static,
+        finish: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let control = Control::default();
         let (sender, ended) = oneshot::channel();
         let changing = cx.background_spawn({
             let control = control.clone();
             async move {
-                let outcome = run(operations, outcome, &control);
+                let result = operation(&control);
                 // The window can be closed.
                 let _ = sender.send(());
-                outcome
+                result
             }
         });
         let id = self.command_count;
         self.command_count += 1;
-        let command = FileCommand {
+        self.commands.push(FileCommand {
             id,
-            kind,
             control,
-            paths,
-            held,
-            root: self.root().map(Path::to_owned),
+            changing: Box::pin(async move {
+                let result = changing.await;
+                Box::new(move |this: &mut Self, cx: &mut Context<Self>| finish(this, result, cx))
+                    as Finish
+            }),
             waiting: Vec::new(),
-        };
-        self.commands.push((command, changing));
+        });
         cx.spawn(async move |this, cx| {
             // The window can be closed.
             let _ = ended.await;
             let _ = this.update(cx, |this, cx| {
                 // `stop_changes_before` can be faster than this task.
-                let index = this
-                    .commands
-                    .iter()
-                    .position(|(command, _)| command.id == id);
+                let index = this.commands.iter().position(|command| command.id == id);
                 if let Some(index) = index {
-                    let (command, changing) = this.commands.remove(index);
-                    let outcome = cx.foreground_executor().block_on(changing);
-                    this.finish(command, outcome, cx);
+                    let command = this.commands.remove(index);
+                    let finish = cx.foreground_executor().block_on(command.changing);
+                    this.finish(finish, command.waiting, cx);
                 }
             });
         })
         .detach();
     }
 
-    fn finish(&mut self, command: FileCommand, outcome: Outcome, cx: &mut Context<Self>) {
-        for tab in command.held {
-            tab.update(cx, Tab::release);
-        }
-        self.files_changed(command.paths, cx);
-        let is_same_folder = self.root() == command.root.as_deref();
-        match command.kind {
-            CommandKind::Replace(counts) => {
-                self.finish_replacement(&counts, outcome, is_same_folder, cx);
-            }
-            CommandKind::Restore => self.finish_restoring(outcome, is_same_folder, cx),
-        }
-        for waiting in command.waiting {
+    fn finish(
+        &mut self,
+        finish: Finish,
+        waiting: Vec<oneshot::Sender<()>>,
+        cx: &mut Context<Self>,
+    ) {
+        finish(self, cx);
+        for waiting in waiting {
             // The waiting command ends with its window.
             let _ = waiting.send(());
         }
     }
 
-    /// Returns whether a replacement or its undo changes files.
+    /// Returns whether a replacement, a rename, or the undo of one of them changes files.
     pub fn is_changing_files(&self) -> bool {
         !self.commands.is_empty()
     }
 
     /// Stops the changes of files before their next file. Each result comes after the end
-    /// of the current file.
+    /// of the current file. A rename continues to its end, because the links must follow
+    /// the new name.
     pub fn stop_changes(&mut self) -> Vec<oneshot::Receiver<()>> {
-        let commands = self.commands.iter_mut().map(|(command, _)| {
+        let commands = self.commands.iter_mut().map(|command| {
             command.control.cancel();
             let (sender, receiver) = oneshot::channel();
             command.waiting.push(sender);
@@ -413,20 +425,21 @@ impl Workspace {
         commands.collect()
     }
 
-    /// Stops the changes of files, and waits for the end of the current file until
-    /// `deadline`. Only the end of the app needs the function, because macOS does not wait
+    /// Stops the changes of files as [`Workspace::stop_changes`] does, and waits for their
+    /// end until `deadline`. Only the end of the app needs the function, because macOS does not wait
     /// for a task.
     pub fn stop_changes_before(&mut self, deadline: Instant, cx: &mut Context<Self>) {
-        for (command, _) in &self.commands {
+        for command in &self.commands {
             command.control.cancel();
         }
-        for (command, mut changing) in std::mem::take(&mut self.commands) {
+        for mut command in std::mem::take(&mut self.commands) {
             let limit = deadline.saturating_duration_since(cx.background_executor().now());
             let executor = cx.foreground_executor();
-            match executor.block_with_timeout(limit, &mut changing).ok() {
-                Some(outcome) => self.finish(command, outcome, cx),
-                // The task of `change_files` finishes the command later.
-                None => self.commands.push((command, changing)),
+            let changing = command.changing.as_mut();
+            match executor.block_with_timeout(limit, changing).ok() {
+                Some(finish) => self.finish(finish, command.waiting, cx),
+                // The task of `start_command` finishes the command later.
+                None => self.commands.push(command),
             }
         }
     }
