@@ -65,6 +65,7 @@ impl Links {
                 if matches!(
                     event,
                     WorkspaceEvent::Activated
+                        | WorkspaceEvent::Trashed
                         | WorkspaceEvent::Indexed
                         | WorkspaceEvent::Document(Analyzed)
                 ) {

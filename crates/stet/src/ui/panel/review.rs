@@ -66,6 +66,7 @@ impl Review {
                 if matches!(
                     event,
                     crate::model::WorkspaceEvent::Activated
+                        | crate::model::WorkspaceEvent::Trashed
                         | crate::model::WorkspaceEvent::Document(_)
                 ) {
                     this.update(cx);

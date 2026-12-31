@@ -214,3 +214,23 @@ fn a_key_that_starts_in_the_text_repeats(cx: &mut TestAppContext) {
         scene.text()
     );
 }
+
+#[gpui_kit::test]
+fn the_trash_command_deletes_one_file_and_no_text(cx: &mut TestAppContext) {
+    for is_held in [true, false] {
+        let mut scene = two(cx);
+        scene.press("cmd-1 down");
+        if is_held {
+            scene.hold("cmd-backspace");
+        } else {
+            scene.press("cmd-backspace cmd-backspace");
+        }
+        assert!(!scene.path("a.md").exists());
+        assert_eq!(scene.names(), ["b.md"]);
+        assert_eq!(scene.text(), SECOND);
+        assert_eq!(scene.read("b.md"), SECOND);
+        // The keyboard stays in the list.
+        scene.press("down enter");
+        assert!(edits(&mut scene));
+    }
+}

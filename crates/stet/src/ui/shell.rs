@@ -182,9 +182,13 @@ impl Shell {
             WorkspaceEvent::Changed => self.update_window(window, cx),
             WorkspaceEvent::Activated => {
                 self.apply_focus_mode(cx);
-                match self.active(cx) {
-                    Some(tab) => tab.read(cx).editor().focus_handle(cx).focus(window, cx),
-                    None => self.focus.focus(window, cx),
+                self.focus_document(window, cx);
+            }
+            WorkspaceEvent::Trashed => {
+                self.apply_focus_mode(cx);
+                // The next press of the command must not delete text in another document.
+                if !self.sidebar.read(cx).is_in_files(window, cx) {
+                    self.focus_document(window, cx);
                 }
             }
             WorkspaceEvent::Indexed => {}
@@ -222,6 +226,14 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// Moves the keyboard to the text, or to the window without a document.
+    fn focus_document(&self, window: &mut Window, cx: &mut App) {
+        match self.active(cx) {
+            Some(tab) => tab.read(cx).editor().focus_handle(cx).focus(window, cx),
+            None => self.focus.focus(window, cx),
+        }
     }
 
     /// Shows the state of the document in the title of the window and in the Dock.

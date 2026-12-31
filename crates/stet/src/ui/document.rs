@@ -55,7 +55,7 @@ impl DocumentPane {
     pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = [
             cx.subscribe_in(&workspace, window, |this, _, event, _, cx| {
-                if *event == WorkspaceEvent::Activated {
+                if matches!(event, WorkspaceEvent::Activated | WorkspaceEvent::Trashed) {
                     this.close_find(cx);
                     let active = this.workspace.read(cx).active_index();
                     this.tabs.scroll_to_item(active);

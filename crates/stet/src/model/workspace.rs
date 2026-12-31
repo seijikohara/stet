@@ -85,6 +85,9 @@ pub enum WorkspaceEvent {
     Indexed,
     /// The window shows another document.
     Activated,
+    /// A document closed because its file moved to the Trash. The window can show another
+    /// document.
+    Trashed,
     /// The document in the window sent an event.
     Document(TabEvent),
     /// The app did not open the documents of the last session, because they ended the last
@@ -849,7 +852,7 @@ impl Workspace {
     /// Returns whether an event can change what a view shows about the open document.
     pub fn is_about_document(event: &WorkspaceEvent) -> bool {
         match event {
-            WorkspaceEvent::Activated => true,
+            WorkspaceEvent::Activated | WorkspaceEvent::Trashed => true,
             WorkspaceEvent::Document(event) => *event != TabEvent::Scrolled,
             _ => false,
         }
@@ -892,6 +895,11 @@ impl Workspace {
 
     /// Closes a document. The caller asks about changes that no file contains.
     pub fn close(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.close_for(WorkspaceEvent::Activated, index, cx);
+    }
+
+    /// Closes a document, and reports the reason.
+    fn close_for(&mut self, reason: WorkspaceEvent, index: usize, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
         }
@@ -902,7 +910,7 @@ impl Workspace {
         }
         self.update_index(Vec::new(), cx);
         self.save_session(cx);
-        cx.emit(WorkspaceEvent::Activated);
+        cx.emit(reason);
         cx.emit(WorkspaceEvent::Changed);
         cx.notify();
     }
@@ -924,7 +932,7 @@ impl Workspace {
             for tab in &tabs {
                 let index = this.tabs().position(|open| open == tab);
                 if let Some(index) = index {
-                    this.close(index, cx);
+                    this.close_for(WorkspaceEvent::Trashed, index, cx);
                 }
             }
             this.files_changed(vec![path], cx);

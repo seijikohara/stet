@@ -5,7 +5,7 @@ mod problems;
 mod search;
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
@@ -72,6 +72,11 @@ impl Sidebar {
             SidebarPage::Problems => self.problems.focus_handle(cx).focus(window, cx),
         }
         cx.notify();
+    }
+
+    /// Returns whether the list of files has the keyboard.
+    pub fn is_in_files(&self, window: &Window, cx: &App) -> bool {
+        self.files.focus_handle(cx).is_focused(window)
     }
 
     fn render_folder(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
