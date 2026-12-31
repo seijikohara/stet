@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
         button::Button,
@@ -29,7 +29,7 @@ use crate::{
     model::Kept,
     settings::{LineSpacing, Settings, TEXT_SIZES, TextWidth, Values},
     theme::{BODY, CAPTION, TITLE},
-    ui::elements::{caption, icon_button, tab_strip},
+    ui::elements::{caption, choice_focus, icon_button, tab_strip},
 };
 
 const WIDTH: f32 = 600.;
@@ -57,6 +57,7 @@ enum Page {
 
 struct SettingsView {
     page: Page,
+    pages_focus: FocusHandle,
     kept: Entity<Kept>,
     /// The fields for a new term of the glossary.
     avoid: Entity<InputState>,
@@ -87,6 +88,7 @@ impl SettingsView {
                 subscribe(&prefer, window, cx),
             ],
             page: Page::default(),
+            pages_focus: choice_focus(cx),
             kept,
             avoid,
             prefer,
@@ -361,7 +363,7 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = match self.page {
             Page::Editor => Self::render_editor(cx),
             Page::Review => self.render_review(cx),
@@ -376,12 +378,14 @@ impl Render for SettingsView {
                 (Page::Files, "Files"),
             ],
             self.page,
+            &self.pages_focus,
             move |page, _, cx| {
                 view.update(cx, |this, cx| {
                     this.page = page;
                     cx.notify();
                 });
             },
+            window,
             cx,
         );
         v_flex()

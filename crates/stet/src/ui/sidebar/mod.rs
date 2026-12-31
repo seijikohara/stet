@@ -5,8 +5,8 @@ mod problems;
 mod search;
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window,
+    AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -19,7 +19,7 @@ use gpui_kit::{
 
 use self::{files::Files, problems::Problems, search::Search};
 use super::{
-    elements::{reading, tab_strip},
+    elements::{choice_focus, reading, tab_strip},
     list::call,
 };
 use crate::{
@@ -42,6 +42,7 @@ pub enum SidebarPage {
 pub struct Sidebar {
     workspace: Entity<Workspace>,
     page: SidebarPage,
+    pages_focus: FocusHandle,
     files: Entity<Files>,
     search: Entity<Search>,
     problems: Entity<Problems>,
@@ -52,6 +53,7 @@ impl Sidebar {
     pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             page: SidebarPage::default(),
+            pages_focus: choice_focus(cx),
             files: cx.new(|cx| Files::new(workspace.clone(), cx)),
             search: cx.new(|cx| Search::new(workspace.clone(), window, cx)),
             problems: cx.new(|cx| Problems::new(workspace.clone(), cx)),
@@ -123,7 +125,7 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (is_reading, is_open) = {
             let workspace = self.workspace.read(cx);
             (workspace.is_reading(), workspace.folder().is_some())
@@ -137,7 +139,9 @@ impl Render for Sidebar {
                 (SidebarPage::Problems, "Problems"),
             ],
             self.page,
+            &self.pages_focus,
             move |page, window, cx| view.update(cx, |this, cx| this.show(page, window, cx)),
+            window,
             cx,
         );
         let content = if is_reading && !is_open {

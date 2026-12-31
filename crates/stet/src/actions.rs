@@ -10,6 +10,8 @@ use stet_editor::{Command, InlineFormat, Run, Side};
 pub const WINDOW_CONTEXT: &str = "Stet";
 /// The key context of a list with rows that the user can select.
 pub const LIST_CONTEXT: &str = "StetList";
+/// The key context of a group of choices, such as the pages of the sidebar.
+pub const CHOICE_CONTEXT: &str = "StetChoice";
 /// The key context of the search above a document.
 pub const FIND_CONTEXT: &str = "StetFind";
 
@@ -127,9 +129,9 @@ actions!(
         ApplyFinding,
         /// Keeps the text of the open finding.
         KeepFinding,
-        /// Moves the selection to the next row.
+        /// Moves the selection to the next row, or to the next choice.
         SelectNext,
-        /// Moves the selection to the previous row.
+        /// Moves the selection to the previous row, or to the previous choice.
         SelectPrevious,
         /// Opens the folder of the selected row.
         ExpandRow,
@@ -216,6 +218,13 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Confirm, list),
         KeyBinding::new("space", Confirm, list),
         KeyBinding::new("cmd-backspace", Remove, list),
+    ]);
+    let choice = Some(CHOICE_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("right", SelectNext, choice),
+        KeyBinding::new("down", SelectNext, choice),
+        KeyBinding::new("left", SelectPrevious, choice),
+        KeyBinding::new("up", SelectPrevious, choice),
     ]);
     cx.set_menus(menus());
 }

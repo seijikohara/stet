@@ -1,9 +1,9 @@
 //! The findings of the review in the document.
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window,
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window,
     component::{ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
@@ -19,7 +19,7 @@ use crate::{
     ui::{
         card::keep_words,
         document::show_note,
-        elements::{Placeholder, caption},
+        elements::{Placeholder, caption, choice_focus, with_arrow_keys},
         list::{self, ListState, Rows, TALL_ROW_HEIGHT},
         margin,
     },
@@ -46,6 +46,7 @@ impl Filter {
 pub struct Review {
     workspace: Entity<Workspace>,
     list: ListState,
+    filters_focus: FocusHandle,
     filter: Option<Filter>,
     /// The positions of the visible findings.
     rows: Vec<usize>,
@@ -69,6 +70,7 @@ impl Review {
         Self {
             workspace,
             list: ListState::new(cx),
+            filters_focus: choice_focus(cx),
             filter: None,
             rows: Vec::new(),
             _subscriptions: subscriptions,
@@ -105,8 +107,20 @@ impl Review {
         cx.notify();
     }
 
-    fn render_filters(&self, notes: &[Note], cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn select(&mut self, filter: Option<Filter>, cx: &mut Context<Self>) {
+        self.filter = filter;
+        self.list.cursor = None;
+        self.update(cx);
+    }
+
+    fn render_filters(
+        &self,
+        notes: &[Note],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
+        let has_focus = self.filters_focus.is_focused(window);
         let mark = crate::theme::mark(cx);
         let count = |filter| {
             notes
@@ -117,41 +131,39 @@ impl Review {
         let kinds = NoteKind::ALL.map(|kind| (Some(Filter::Kind(kind)), kind.label()));
         let filters = std::iter::once((None, "All"))
             .chain(kinds)
-            .chain([(Some(Filter::Kept), "Kept")]);
-        let chips: Vec<AnyElement> = filters
-            .filter_map(|(filter, label)| {
-                let count = count(filter);
-                (count > 0 || filter.is_none()).then(|| {
-                    let is_selected = self.filter == filter;
-                    h_flex()
-                        .id(label)
-                        .test_support()
-                        .role(Role::RadioButton)
-                        .aria_label(format!("{label}, {count}"))
-                        .aria_selected(is_selected)
-                        .h_6()
-                        .px_2()
-                        .gap_1()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(if is_selected { mark } else { theme.border })
-                        .text_size(CAPTION)
-                        .when(!is_selected, |this| {
-                            this.text_color(theme.muted_foreground)
-                                .hover(|this| this.bg(theme.list_hover))
-                        })
-                        .child(label)
-                        .child(format::digits(count))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.filter = filter;
-                            this.list.cursor = None;
-                            this.update(cx);
-                        }))
-                        .into_any_element()
+            .chain([(Some(Filter::Kept), "Kept")])
+            .map(|(filter, label)| (filter, label, count(filter)))
+            .filter(|(filter, _, count)| *count > 0 || filter.is_none())
+            .collect::<Vec<_>>();
+        let choices = filters.iter().map(|(filter, ..)| *filter).collect();
+        let chips = filters.into_iter().map(|(filter, label, count)| {
+            let is_selected = self.filter == filter;
+            h_flex()
+                .id(label)
+                .test_support()
+                .role(Role::RadioButton)
+                .aria_label(format!("{label}, {count}"))
+                .aria_selected(is_selected)
+                .h_6()
+                .px_2()
+                .gap_1()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(match (is_selected, has_focus) {
+                    (true, true) => theme.ring,
+                    (true, false) => mark,
+                    (false, _) => theme.border,
                 })
-            })
-            .collect();
-        h_flex()
+                .text_size(CAPTION)
+                .when(!is_selected, |this| {
+                    this.text_color(theme.muted_foreground)
+                        .hover(|this| this.bg(theme.list_hover))
+                })
+                .child(label)
+                .child(format::digits(count))
+                .on_click(cx.listener(move |this, _, _, cx| this.select(filter, cx)))
+        });
+        let group = h_flex()
             .id("filters")
             .role(Role::RadioGroup)
             .aria_label("Kinds of findings")
@@ -160,7 +172,12 @@ impl Review {
             .px_3()
             .pb_2()
             .gap_1()
-            .children(chips)
+            .children(chips);
+        let view = cx.entity();
+        let on_select = move |filter, _: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| this.select(filter, cx));
+        };
+        with_arrow_keys(group, &self.filters_focus, choices, self.filter, on_select)
     }
 }
 
@@ -309,7 +326,7 @@ impl Render for Review {
         }
         v_flex()
             .size_full()
-            .child(self.render_filters(&notes, cx))
+            .child(self.render_filters(&notes, window, cx))
             .child(if self.rows.is_empty() {
                 Placeholder::new(IconName::Check, "No open findings")
                     .explanation("You decided to keep all marked places.")

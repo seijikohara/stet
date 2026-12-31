@@ -635,11 +635,12 @@ Press <kbd>⌘K</kbd> to search the commands.
 Add <kbd>⇧</kbd> to a movement to select the text.
 The usual macOS shortcuts with <kbd>⌃</kbd> also work, such as <kbd>⌃A</kbd>, <kbd>⌃E</kbd>, <kbd>⌃K</kbd>, and <kbd>⌃Y</kbd>.
 
-### Lists in the sidebar and in the panel
+### Pages and lists in the sidebar and in the panel
 
 | Action | Shortcut |
 | --- | --- |
-| Move to the next or the previous list or button | <kbd>Tab</kbd>, <kbd>⇧Tab</kbd> |
+| Move to the next or the previous list, button, or group of choices | <kbd>Tab</kbd>, <kbd>⇧Tab</kbd> |
+| Select the next or the previous page, or the next or the previous filter of the findings | <kbd>→</kbd>, <kbd>←</kbd> |
 | Select the next or the previous row | <kbd>↓</kbd>, <kbd>↑</kbd> |
 | Open or close a folder | <kbd>→</kbd>, <kbd>←</kbd> |
 | Open the selected row | <kbd>Return</kbd> or <kbd>Space</kbd> |
