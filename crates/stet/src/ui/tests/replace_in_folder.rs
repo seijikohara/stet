@@ -168,6 +168,42 @@ fn a_file_with_two_possible_encodings_stays(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_undo_restores_the_bytes_of_other_encodings(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &FILES);
+    let files = [
+        ("shift_jis.md", Encoding::ShiftJis),
+        ("euc_jp.md", Encoding::EucJp),
+        ("mark.md", Encoding::Utf8WithMark),
+    ];
+    // Without the kana, the bytes of Shift_JIS and EUC-JP do not decide the encoding.
+    let bytes = files.map(|(name, encoding)| {
+        let bytes = encoded("これは一覧\n", encoding);
+        fs::write(scene.path(name), &bytes).unwrap();
+        bytes
+    });
+    scene.press("cmd-r");
+    // One document is open.
+    scene.workspace({
+        let path = scene.path("shift_jis.md");
+        move |workspace, window, cx| workspace.open_file(path, Target::Unchanged, window, cx)
+    });
+    scene.prepare_replacement("これは", "");
+    scene.click("replace");
+    for (name, encoding) in files {
+        let bytes = fs::read(scene.path(name)).unwrap();
+        assert_eq!(bytes, encoded("一覧\n", encoding), "{name}");
+    }
+    assert_eq!(scene.text(), "一覧\n");
+    scene.click("undo-changes");
+    for ((name, _), bytes) in files.into_iter().zip(bytes) {
+        assert_eq!(fs::read(scene.path(name)).unwrap(), bytes, "{name}");
+    }
+    assert_eq!(scene.text(), "これは一覧\n");
+    let encoding = scene.tab(|tab, cx| tab.format(cx).encoding);
+    assert_eq!(encoding, Encoding::ShiftJis);
+}
+
+#[gpui_kit::test]
 fn a_replacement_without_a_change_keeps_the_last_undo(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &FILES);
     scene.prepare_replacement("job", "task");

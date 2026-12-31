@@ -143,12 +143,16 @@ mod tests {
     use super::*;
     use crate::{document::Format, library::testing::Folder};
 
-    fn shift_jis(text: &str) -> Vec<u8> {
+    fn encoded(text: &str, encoding: Encoding) -> Vec<u8> {
         let format = Format {
-            encoding: Encoding::ShiftJis,
+            encoding,
             ..Format::default()
         };
         Contents::new(text, format).to_bytes().unwrap()
+    }
+
+    fn shift_jis(text: &str) -> Vec<u8> {
+        encoded(text, Encoding::ShiftJis)
     }
 
     fn query(text: &str) -> SearchQuery {
@@ -273,6 +277,31 @@ mod tests {
         fs::write(folder.path("a.md"), &bytes).unwrap();
         assert!(matches!(files[0].apply(), Err(Error::UncertainEncoding(_))));
         assert_eq!(fs::read(folder.path("a.md")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn the_undo_restores_the_bytes_in_each_encoding() {
+        for encoding in [
+            Encoding::Utf8,
+            Encoding::Utf8WithMark,
+            Encoding::Utf16Le,
+            Encoding::Utf16Be,
+            Encoding::ShiftJis,
+            Encoding::EucJp,
+        ] {
+            // Without the replaced text, the bytes do not decide the encoding.
+            for rest in ["一覧", "a", ""] {
+                let folder = Folder::new(&[("a.md", "")]);
+                let path = folder.path("a.md");
+                let bytes = encoded(&format!("これは入力{rest}"), encoding);
+                fs::write(&path, &bytes).unwrap();
+                let files = plan(&folder, &query("これは入力"), "");
+                let change = files[0].apply().unwrap();
+                assert_eq!(fs::read(&path).unwrap(), encoded(rest, encoding));
+                change.undo().unwrap();
+                assert_eq!(fs::read(&path).unwrap(), bytes, "{encoding:?}: {rest}");
+            }
+        }
     }
 
     #[test]
