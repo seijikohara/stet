@@ -364,6 +364,15 @@ fn main() -> Result<()> {
                 scene.press("cmd-, tab down enter")
             })?;
             save(&images, &format!("other-small-settings-{suffix}"), image)?;
+            let image = render(Some(&folder), &home, SMALL_WINDOW, appearance, |scene| {
+                scene.open("docs/install.md", "Move")?;
+                scene.open("docs/reference/troubleshooting.md", "Compare")?;
+                scene.open_other(
+                    "a-long-name-for-the-notes-of-the-last-release.md",
+                    b"Notes.\n",
+                )
+            })?;
+            save(&images, &format!("other-small-tabs-{suffix}"), image)?;
         }
         count += 1;
     }

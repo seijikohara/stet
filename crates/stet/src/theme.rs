@@ -187,7 +187,10 @@ mod tests {
                 }
                 assert!(contrast(theme.primary_foreground, theme.primary) >= TEXT);
                 assert!(contrast(theme.danger_foreground, theme.danger) >= TEXT);
-                assert!(contrast(mark(cx), theme.background) >= GRAPHICS);
+                // The button of the open finding has the color of a selected button.
+                for surface in [theme.background, theme.secondary_active] {
+                    assert!(contrast(mark(cx), surface) >= GRAPHICS);
+                }
                 let style = editor_style(cx);
                 for background in [style.search, style.current_search] {
                     assert!(contrast(style.text, background) >= TEXT);
