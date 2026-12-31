@@ -191,6 +191,9 @@ Control-click a file or a folder to use these commands:
 
 Stet lists the first 1,000 lines. It searches the saved files, so it does not find unsaved changes.
 
+If the [encoding](#encodings) of a document is uncertain, Stet does not search the document. A line above the results shows the number of the omitted documents.
+To include them, click the line, open each document from the page **Problems**, and select its encoding.
+
 ### Replace text in the folder
 
 1. [Search the folder](#search-the-folder), and click **Replace…** above the results.
@@ -203,7 +206,7 @@ Stet lists the first 1,000 lines. It searches the saved files, so it does not fi
 - **All matches:** Stet replaces all matches in the selected documents, also after the first 1,000 lines.
 - **Later changes:** If a file changed after the search, Stet keeps the file and names it in the message. The undo follows the same rule.
 - **Repeated undo:** If the undo does not restore a document, correct the problem, and select **Undo Changes of Files** again. The second undo changes only the remaining documents.
-- **Unclear encoding:** Stet does not change a file that can have several [encodings](#encodings), and it names the file in the message. To include the file, convert it to UTF-8.
+- **Unclear encoding:** Stet does not change a file that can have several [encodings](#encodings), and it names the file in the message. To include the file, open it, and select its encoding.
 - **Unsaved changes:** In an open document with unsaved changes, Stet changes only the text in the editor. The next save writes the file.
 - **Empty field:** If the field is empty, click **Replace** to remove the matches. <kbd>Return</kbd> then has no effect.
 - **Regular expressions:** The new text can use [groups](#replace-text-in-the-document).
@@ -253,7 +256,7 @@ It writes the changed documents immediately.
 
 - The command also works for folders in the sidebar, but it cannot move a file to another folder.
 - **Undo:** To restore the name and all links, click **Undo** in the message, or select **Edit** > **Undo Changes of Files**.
-- **Unclear encoding:** Stet does not correct the links in a document that can have several [encodings](#encodings). The dialog and the message name the document. To include the document, convert it to UTF-8 before the rename.
+- **Unclear encoding:** Stet does not correct the links in a document that can have several [encodings](#encodings). The dialog and the message name the document. To include the document, open it, and select its encoding before the rename.
 - **Later changes:** If a document with a corrected link changed after the rename, the undo changes nothing and names the document.
 - **Later links:** The undo does not correct links that you wrote after the rename.
 - **Files that Stet cannot write:** If a document with a link is read-only or locked, Stet changes nothing and names the document. The undo follows the same rule.
@@ -428,7 +431,10 @@ Stet finds the encoding of a file, and it keeps the encoding when it saves. The 
 - **Unclear encoding:** If the bytes do not decide the encoding, Stet shows the text in each possible encoding, with the more likely one first. Click **Open as …** next to the correct text.
 - **Short Japanese text:** The bytes of a few words in Shift_JIS or EUC-JP can also be valid in UTF-8. Stet asks for the encoding if the text in UTF-8 has rare letters, such as `店名` with the bytes of `Ź̾`.
 - **One or two characters:** Stet opens some short texts as UTF-8 without a question, because the bytes are letters of European languages. In EUC-JP, `他` has the bytes of `¾`. In Shift_JIS, `ﾅｼ` has the bytes of `ż`.
-- **Rare letters in UTF-8:** Stet can ask the same question about a file in UTF-8, such as a short text with `ș`. Click **Open as UTF-8**. To include the file in the folder search, save the file with a byte order mark in another editor.
+- **Rare letters in UTF-8:** Stet can ask the same question about a file in UTF-8, such as a short text with `ș`. Click **Open as UTF-8**.
+- **Folder:** The folder search, a replacement in the folder, and the correction of links include an uncertain file only after you select its encoding.
+- **Selected encoding:** Stet remembers the encoding of the last 500 files for which you selected one, or which you converted to UTF-8. If the file does not have the selected encoding any more, Stet finds the encoding again.
+- **Wrong selection:** To correct a selection, close the document, and open it again. Stet asks again while the encoding is unclear.
 - **Similar signs:** Shift_JIS and EUC-JP have only one form of some signs. In a document with one of the two encodings, Stet replaces `〜`, `—`, `‖`, `−`, `¢`, `£`, and `¬` with `～`, `―`, `∥`, `－`, `￠`, `￡`, and `￢` when you type, paste, or replace text.
 - **Search for similar signs:** Each search uses the form of the document. A search for `〜` finds `～` in a document in Shift_JIS or EUC-JP, but not in a document in UTF-8.
 - **Links with similar signs:** A link to a file with one of the signs in its name needs UTF-8. Stet does not rename a file if a link in Shift_JIS or EUC-JP cannot contain the new name.
@@ -479,6 +485,7 @@ If a save fails, Stet does not quit, and it shows the document with the problem.
 If you quit during a [replacement in the folder](#replace-text-in-the-folder) or its undo, Stet stops after the current document.
 The other documents keep their text. You cannot undo the finished part after the quit.
 If you quit after you click **Rename** or restore a name, Stet first saves the open documents and changes all links.
+If the rename fails, Stet does not quit, and it shows the error. To restore the changed files, correct the problem, and select **Edit** > **Undo Changes of Files**.
 
 Stet does the same if you select **Quit** in the Dock, or if you log out, restart, or shut down the Mac.
 If Stet has to ask, macOS stops the logout.
@@ -530,7 +537,7 @@ It does not support languages that people write from right to left.
 | --- | --- |
 | Drafts | `~/Library/Application Support/Stet/Drafts` |
 | The kept places, with the sentence and the path of the file | `~/Library/Application Support/Stet/kept.json` |
-| The settings, the last folders and documents, and the position of the window | `~/Library/Preferences/io.github.seijikohara.stet.plist` |
+| The settings, the last folders and documents, the selected encodings with the path of each file, and the position of the window | `~/Library/Preferences/io.github.seijikohara.stet.plist` |
 
 If Stet cannot read a part of `kept.json`, it uses the rest and keeps the original as `kept-unreadable.json`.
 
@@ -544,7 +551,7 @@ To change the permission, open **System Settings**, and select **Privacy & Secur
 | Problem or message | Solution |
 | --- | --- |
 | **Stet does not know the encoding of the file** | Convert the file to UTF-8 in another editor, and open it again. |
-| **Stet is not sure about the encoding of the file** | Open the file, and [select the correct text](#encodings). To include the file in the folder search, convert it to UTF-8. |
+| **Stet is not sure about the encoding of the file** | Open the file, and [select the correct text](#encodings). The folder search then includes the file. |
 | **… has no character …** | Click **Convert to UTF-8**, or remove the character. |
 | **Stet cannot save …** | Read the reason in the message. Correct the permissions or free some space, and click **Try again**. |
 | **Stet cannot read …** | Correct the permissions of the file, and click **Try again**. To keep the text in another file, click **Save as…**. |
