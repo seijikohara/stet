@@ -170,8 +170,8 @@ fn a_file_with_two_possible_encodings_stays(cx: &mut TestAppContext) {
         reports.take(),
         [
             "Replaced 3 matches in 2 documents. Stet did not change 2 documents. kana.md can have \
-             several encodings. Open the file, and convert it to UTF-8. kanji.md can have several \
-             encodings. Open the file, and convert it to UTF-8."
+             several encodings. Open the file, and choose its encoding. kanji.md can have several \
+             encodings. Open the file, and choose its encoding."
         ]
     );
 }

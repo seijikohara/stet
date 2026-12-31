@@ -28,10 +28,10 @@ const SKIPPED_LIMIT: usize = 3;
 const CHANGED_AFTER_SEARCH: &str = "changed after the search";
 /// The reason for a file whose text differs from the text after the replacement.
 const CHANGED_LATER: &str = "has later changes";
-/// The reason for a file that a replacement or a rename could damage. The folder does not contain the
-/// text of the file, also when the user selected an encoding for the open document.
+/// The reason for a file that a replacement or a rename could damage. The folder contains the
+/// text of the file after the user selected an encoding.
 const UNCERTAIN_ENCODING: &str =
-    "can have several encodings. Open the file, and convert it to UTF-8";
+    "can have several encodings. Open the file, and choose its encoding";
 /// The reason for a file that the command did not reach before the end of the app.
 const STOPPED: &str = "keeps its text, because Stet was about to quit";
 

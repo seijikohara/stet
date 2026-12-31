@@ -135,8 +135,8 @@ fn the_user_knows_the_documents_that_keep_their_links(cx: &mut TestAppContext) {
     scene.press("cmd-a");
     scene.input("c");
     let notice = scene.act(|window, _| window.find("uncertain").label().map(str::to_owned));
-    let reason = "1 document. shop.md can have several encodings. Open the file, and convert it \
-                  to UTF-8.";
+    let reason = "1 document. shop.md can have several encodings. Open the file, and choose its \
+                  encoding.";
     assert_eq!(notice.unwrap(), format!("Stet does not change {reason}"));
     scene.press("enter");
     assert_eq!(scene.read("a.md"), "[b](c.md)\n");
