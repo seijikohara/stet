@@ -5,11 +5,13 @@ use std::cell::RefCell;
 use stet_macos::PrintTarget;
 
 use super::*;
-use crate::ui::shell::ExportFormat;
+use crate::{environment::PrintAnswer, ui::shell::ExportFormat};
 
 thread_local! {
     /// The pages that the app printed, with their titles.
     static PRINTED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    /// The open print dialogs.
+    static DIALOGS: RefCell<Vec<PrintAnswer>> = const { RefCell::new(Vec::new()) };
 }
 
 impl Scene<'_> {
@@ -89,4 +91,31 @@ fn the_print_command_uses_the_active_document(cx: &mut TestAppContext) {
     scene.press("alt-cmd-p");
     assert!(PRINTED.take().is_empty());
     assert!(scene.act(|window, cx| !window.notifications(cx).is_empty()));
+}
+
+#[gpui_kit::test]
+fn the_app_shows_one_print_dialog_at_a_time(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("a.md", "One.\n")]);
+    scene.act(|_, cx| {
+        let mut environment = Environment::get(cx).clone();
+        environment.print_html = |_, _, _, _, finish| {
+            DIALOGS.with_borrow_mut(|dialogs| dialogs.push(finish));
+        };
+        cx.set_global(environment);
+    });
+    scene.open("a.md", "One");
+    // The second command comes before the page is ready, and the third one after it.
+    scene.act_now(|window, cx| {
+        window.press("alt-cmd-p", cx);
+        window.press("alt-cmd-p", cx);
+    });
+    scene.press("alt-cmd-p");
+    let mut dialogs = DIALOGS.take();
+    assert_eq!(dialogs.len(), 1);
+    for result in [Ok(false), Err("No paper".to_owned())] {
+        scene.act(|_, _| dialogs.pop().unwrap()(result));
+        scene.press("alt-cmd-p");
+        dialogs = DIALOGS.take();
+        assert_eq!(dialogs.len(), 1);
+    }
 }

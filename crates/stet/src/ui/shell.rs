@@ -80,6 +80,9 @@ pub struct Shell {
     has_panel_space: bool,
     /// Whether the window closes by itself after the last save.
     is_closing: bool,
+    /// Whether a print command did not end yet. A second dialog would only wait behind the
+    /// first one.
+    is_printing: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -134,6 +137,7 @@ impl Shell {
             is_focus_mode: false,
             has_panel_space: true,
             is_closing: false,
+            is_printing: false,
             _subscriptions: subscriptions,
         }
     }
@@ -367,24 +371,30 @@ impl Shell {
     }
 
     /// Shows the print dialog of macOS for the active document.
-    fn print(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.active(cx) else {
+    fn print(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active(cx).filter(|_| !self.is_printing) else {
             return;
         };
+        self.is_printing = true;
         let page = Self::create_page(&tab, true, cx);
         let title = tab.read(cx).name();
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let page = page.await;
             let result = print(&page.html, &title, PrintTarget::Printer, cx).await;
-            let _ = cx.update(|window, cx| match result {
-                Err(error) => {
-                    notices::show_error(format!("Stet cannot print {title}"), error, window, cx);
+            // The window can be closed.
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.is_printing = false;
+                match result {
+                    Err(error) => {
+                        let title = format!("Stet cannot print {title}");
+                        notices::show_error(title, error, window, cx);
+                    }
+                    Ok(true) if !page.linked_images.is_empty() => {
+                        let images = crate::format::count(page.linked_images.len(), "image");
+                        notices::inform(format!("The pages do not contain {images}"), window, cx);
+                    }
+                    Ok(_) => {}
                 }
-                Ok(true) if !page.linked_images.is_empty() => {
-                    let images = crate::format::count(page.linked_images.len(), "image");
-                    notices::inform(format!("The pages do not contain {images}"), window, cx);
-                }
-                Ok(_) => {}
             });
         })
         .detach();
