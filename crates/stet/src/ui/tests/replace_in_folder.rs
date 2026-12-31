@@ -6,6 +6,7 @@ use stet_core::document::Encoding;
 
 use super::{
     encodings::{HALF_WIDTH, encoded},
+    files::change_mode,
     *,
 };
 use crate::model::WorkspaceEvent;
@@ -18,7 +19,10 @@ impl Scene<'_> {
         self.cx.update(|cx| {
             let workspace = shell.read(cx).workspace().clone();
             cx.subscribe(&workspace, move |_, event, _| {
-                if let WorkspaceEvent::FilesChanged { title, explanation } = event {
+                if let WorkspaceEvent::FilesChanged {
+                    title, explanation, ..
+                } = event
+                {
                     let explanation = explanation.clone().unwrap_or_default();
                     let report = format!("{title}. {explanation}");
                     collected.borrow_mut().push(report);
@@ -161,4 +165,76 @@ fn a_file_with_two_possible_encodings_stays(cx: &mut TestAppContext) {
              several encodings. Open the file, and convert it to UTF-8."
         ]
     );
+}
+
+#[gpui_kit::test]
+fn a_replacement_without_a_change_keeps_the_last_undo(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &FILES);
+    scene.prepare_replacement("job", "task");
+    scene.click("replace");
+    scene.act(|window, _| assert!(window.try_find("undo-changes").is_some()));
+    let reports = scene.reports();
+    scene.prepare_replacement("match", "result");
+    write(&scene.path("c.md"), "No match, and more.\n");
+    scene.click("replace");
+    assert_eq!(scene.read("c.md"), "No match, and more.\n");
+    assert_eq!(
+        reports.take(),
+        [
+            "Stet replaced nothing. Stet did not change 1 document. c.md changed after the \
+             search."
+        ]
+    );
+    // The message does not offer to undo the replacement before it.
+    scene.act(|window, _| assert!(window.try_find("undo-changes").is_none()));
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.read("a.md"), FILES[0].1);
+    assert_eq!(scene.read("b.md"), FILES[1].1);
+}
+
+#[gpui_kit::test]
+fn the_user_repeats_the_undo_of_a_file(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &FILES);
+    scene.prepare_replacement("job", "task");
+    scene.click("replace");
+    let path = scene.path("b.md");
+    change_mode("+a", &path);
+    let reports = scene.reports();
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.read("a.md"), FILES[0].1);
+    assert_eq!(scene.read("b.md"), "The task.\n");
+    let report = reports.take().remove(0);
+    assert!(
+        report.starts_with("Restored 1 document. Stet did not change 1 document. "),
+        "{report}"
+    );
+    assert!(
+        report.ends_with("select Edit > Undo Changes of Files."),
+        "{report}"
+    );
+    change_mode("-N", &path);
+    // The second undo changes only the file that has the new text.
+    write(&scene.path("a.md"), "Another job.\n");
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.read("a.md"), "Another job.\n");
+    assert_eq!(scene.read("b.md"), FILES[1].1);
+    assert_eq!(reports.take(), ["Restored 1 document. "]);
+}
+
+#[gpui_kit::test]
+fn the_user_repeats_the_undo_of_an_unsaved_document(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &FILES);
+    scene.change(|values| values.saves_automatically = false);
+    scene.prepare_replacement("job", "task");
+    scene.click("replace");
+    scene.open("b.md", "The task");
+    scene.input("My text. ");
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.read("a.md"), FILES[0].1);
+    assert_eq!(scene.text(), "My text. The task.\n");
+    scene.press("cmd-z");
+    assert_eq!(scene.text(), "The task.\n");
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.text(), "The job.\n");
+    assert_eq!(scene.read("b.md"), FILES[1].1);
 }

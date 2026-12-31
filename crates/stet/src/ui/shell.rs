@@ -195,9 +195,12 @@ impl Shell {
                     });
                 });
             }
-            WorkspaceEvent::FilesChanged { title, explanation } => {
+            WorkspaceEvent::FilesChanged {
+                title,
+                explanation,
+                can_undo,
+            } => {
                 let (title, explanation) = (title.clone(), explanation.clone());
-                let can_undo = self.workspace.read(cx).can_undo_changes();
                 let workspace = self.workspace.downgrade();
                 let undo = move |window: &mut Window, cx: &mut App| {
                     // The window can be closed.
@@ -205,7 +208,7 @@ impl Shell {
                         workspace.undo_changes(window, cx);
                     });
                 };
-                notices::report_changes(title, explanation, can_undo, window, cx, undo);
+                notices::report_changes(title, explanation, *can_undo, window, cx, undo);
             }
             WorkspaceEvent::EncodingNeeded {
                 path,

@@ -90,6 +90,8 @@ pub enum WorkspaceEvent {
         title: SharedString,
         /// The reasons for the files that the app did not change.
         explanation: Option<SharedString>,
+        /// Whether the undo takes back the changes of the command.
+        can_undo: bool,
     },
     /// The bytes of a file do not decide its encoding, so the user has to select one.
     EncodingNeeded {
@@ -845,9 +847,9 @@ impl Workspace {
                     match error {
                         Some(error) => this.fail(format!("Stet cannot rename {old}"), &error, cx),
                         None if is_undo => {
-                            this.report(format!("Restored the name {new}"), None, cx);
+                            this.report(format!("Restored the name {new}"), None, false, cx);
                         }
-                        None => this.report(format!("Renamed {old} to {new}"), None, cx),
+                        None => this.report(format!("Renamed {old} to {new}"), None, true, cx),
                     }
                 });
             })

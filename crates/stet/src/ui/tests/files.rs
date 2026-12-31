@@ -6,7 +6,7 @@ use super::*;
 
 /// Changes the permissions with `chmod`. The mode `+a` prevents the replacement of a file,
 /// although its content is writable. No check before the write finds the problem.
-fn change_mode(mode: &str, path: &Path) {
+pub(super) fn change_mode(mode: &str, path: &Path) {
     let mut chmod = Process::new("/bin/chmod");
     chmod.arg(mode);
     if mode == "+a" {

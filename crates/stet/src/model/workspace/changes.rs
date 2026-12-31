@@ -8,7 +8,7 @@ use stet_core::{
     library::{FileChange, FileReplacement, Index, Renamed, SearchQuery},
 };
 
-use super::{Workspace, WorkspaceEvent};
+use super::{RESTORE_HELP, Workspace, WorkspaceEvent};
 use crate::{format, model::Tab};
 
 /// A message names this number of files that the app skipped.
@@ -35,6 +35,8 @@ struct Outcome {
     changes: Vec<FileChange>,
     /// The reasons for the files that the app did not change.
     skipped: Vec<String>,
+    /// The changes that the app could not take back.
+    remaining: Vec<FileChange>,
 }
 
 impl Outcome {
@@ -73,8 +75,13 @@ impl Outcome {
         } else {
             String::new()
         };
+        let help = if self.remaining.is_empty() {
+            String::new()
+        } else {
+            format!(" {RESTORE_HELP}.")
+        };
         let text = format!("Stet did not change {count}. {reasons}{rest}");
-        Some(text.trim_end().to_owned().into())
+        Some(format!("{}{help}", text.trim_end()).into())
     }
 }
 
@@ -104,7 +111,10 @@ impl Operation {
             },
             Self::Restore(change) => match change.undo() {
                 Ok(()) => outcome.changes.push(change),
-                Err(error) => outcome.explain(&change.path, &error, CHANGED_LATER),
+                Err(error) => {
+                    outcome.explain(&change.path, &error, CHANGED_LATER);
+                    outcome.remaining.push(change);
+                }
             },
             Self::FindUncertain(index, query) => {
                 // The same query already had results, so it has no error.
@@ -177,9 +187,12 @@ impl Workspace {
                 )
             };
             let explanation = outcome.explanation();
-            this.last_change =
-                (!outcome.changes.is_empty()).then_some(LastChange::Files(outcome.changes));
-            this.report(title, explanation, cx);
+            let can_undo = !outcome.changes.is_empty();
+            // A replacement without a change keeps the changes before it.
+            if can_undo {
+                this.last_change = Some(LastChange::Files(outcome.changes));
+            }
+            this.report(title, explanation, can_undo, cx);
         });
     }
 
@@ -196,7 +209,8 @@ impl Workspace {
         }
     }
 
-    /// Restores files. A file with a later change stays as it is.
+    /// Restores files. A file with a later change stays as it is. The user can repeat the
+    /// undo for the files that the app could not restore.
     fn restore_files(
         &mut self,
         changes: Vec<FileChange>,
@@ -215,7 +229,10 @@ impl Workspace {
                     tab.update(cx, |tab, cx| tab.apply(edit, window, cx));
                     outcome.changes.push(change);
                 }
-                None => outcome.skip(&change.path, CHANGED_LATER),
+                None => {
+                    outcome.skip(&change.path, CHANGED_LATER);
+                    outcome.remaining.push(change);
+                }
             }
         }
         self.change_files(operations, outcome, cx, |this, outcome, cx| {
@@ -225,7 +242,12 @@ impl Workspace {
                 let count = format::count(outcome.changes.len(), "document");
                 format!("Restored {count}")
             };
-            this.report(title, outcome.explanation(), cx);
+            let explanation = outcome.explanation();
+            // The user can start another command before the end of the undo.
+            if this.last_change.is_none() && !outcome.remaining.is_empty() {
+                this.last_change = Some(LastChange::Files(outcome.remaining));
+            }
+            this.report(title, explanation, false, cx);
         });
     }
 
@@ -271,15 +293,18 @@ impl Workspace {
         .detach();
     }
 
+    /// Reports the end of a command. The message offers the undo if `can_undo` is true.
     pub(super) fn report(
         &self,
         title: String,
         explanation: Option<SharedString>,
+        can_undo: bool,
         cx: &mut Context<Self>,
     ) {
         cx.emit(WorkspaceEvent::FilesChanged {
             title: title.into(),
             explanation,
+            can_undo,
         });
         cx.notify();
     }
