@@ -1,10 +1,10 @@
 //! The changes of files that the user can undo.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{
     Error,
-    document::{Contents, Document, Edit, Replacement},
+    document::{Contents, Document, Edit, Encoding, Replacement},
 };
 
 /// A change of one file, with the contents before it and after it.
@@ -36,6 +36,22 @@ impl FileChange {
             new,
             back,
         }
+    }
+
+    /// Returns the change of a file that still has the text and the encoding of the index.
+    /// The function does not write the file. Its error is [`Error::ChangedOnDisk`] when one
+    /// of them differs, because a new text in the wrong encoding damages the file.
+    pub(super) fn of_file(
+        path: &Path,
+        text: &str,
+        encoding: Encoding,
+        replacements: &[Replacement],
+    ) -> Result<Self, Error> {
+        let old = Contents::read_as(path, Some(encoding))?;
+        if old.text() != text || old.format.encoding != encoding {
+            return Err(Error::ChangedOnDisk(path.to_owned()));
+        }
+        Ok(Self::new(path.to_owned(), old, replacements))
     }
 
     /// Returns the change that takes this one back.

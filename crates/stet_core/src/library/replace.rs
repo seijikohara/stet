@@ -22,6 +22,8 @@ pub struct FileReplacement {
     pub excerpts: Vec<Excerpt>,
     /// The text that the ranges refer to.
     text: String,
+    /// The encoding of the text. The new texts have only its signs.
+    encoding: Encoding,
 }
 
 impl Index {
@@ -66,6 +68,7 @@ impl Index {
                 excerpts: excerpt::excerpts(&after, &ranges),
                 replacements,
                 text: text.to_owned(),
+                encoding,
             })
         })?;
         Ok(files.into_iter().flatten().collect())
@@ -105,15 +108,11 @@ impl FileReplacement {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::ChangedOnDisk`] when the text of the file differs from the text of
-    /// the search, and the errors of [`FileChange::apply`].
+    /// Returns [`Error::ChangedOnDisk`] when the text or the encoding of the file differs
+    /// from the one of the search, and the errors of [`FileChange::apply`].
     pub fn apply(&self) -> Result<FileChange, Error> {
-        let old = Contents::read(&self.path)?;
-        if old.text() != self.text {
-            return Err(Error::ChangedOnDisk(self.path.to_path_buf()));
-        }
-        let edit = self.edit_for(old.format.encoding, Selection::default());
-        let change = FileChange::new(self.path.to_path_buf(), old, &edit.replacements);
+        let change =
+            FileChange::of_file(&self.path, &self.text, self.encoding, &self.replacements)?;
         change.apply()?;
         Ok(change)
     }
@@ -121,23 +120,16 @@ impl FileReplacement {
     /// Returns the edit for an open document, and its change. The result is `None` when
     /// the document changed after the search.
     pub fn edit(&self, document: &Document) -> Option<(Edit, FileChange)> {
-        (document.text() == self.text).then(|| {
-            let selection = document.selection().after(&self.replacements);
-            let edit = self.edit_for(document.format().encoding, selection);
+        let is_same = document.text() == self.text && document.format().encoding == self.encoding;
+        is_same.then(|| {
+            let edit = Edit {
+                replacements: self.replacements.clone(),
+                selection: document.selection().after(&self.replacements),
+            };
             let path = self.path.to_path_buf();
             let change = FileChange::new(path, document.contents(), &edit.replacements);
             (edit, change)
         })
-    }
-
-    /// Returns the edit with the signs of an encoding. The undo compares the file with the
-    /// same text.
-    fn edit_for(&self, encoding: Encoding, selection: Selection) -> Edit {
-        let edit = Edit {
-            replacements: self.replacements.clone(),
-            selection,
-        };
-        edit.adapted(encoding).into_owned()
     }
 }
 
@@ -294,6 +286,34 @@ mod tests {
         fs::write(folder.path("a.md"), &bytes).unwrap();
         assert!(matches!(files[0].apply(), Err(Error::UncertainEncoding(_))));
         assert_eq!(fs::read(folder.path("a.md")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_new_text_gets_the_selected_encoding() {
+        // The bytes are `他 job` in EUC-JP, and `¾ job` in UTF-8.
+        const JOB: &[u8] = b"\xC2\xBE job";
+        const TASK: &[u8] = b"\xC2\xBE \xBA\xEE\xB6\xC8";
+        let folder = Folder::new(&[("a.md", "")]);
+        let path = folder.path("a.md");
+        fs::write(&path, JOB).unwrap();
+        let index = folder.open_as("a.md", Encoding::EucJp).index();
+        let (unsaved, control) = (HashMap::new(), Control::default());
+        let files = index.replace(&query("job"), "作業", &unsaved, &control);
+        let file = files.unwrap().remove(0);
+        assert_eq!(file.excerpts[0].text, "他 作業");
+        let change = file.apply().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), TASK);
+        change.undo().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), JOB);
+        // Another application saves the same text in UTF-8.
+        folder.write("a.md", "他 job");
+        assert!(matches!(file.apply(), Err(Error::ChangedOnDisk(_))));
+        assert_eq!(folder.read("a.md"), "他 job");
+        let mut document = Document::new(Contents::new("他 job", Format::default()));
+        assert!(file.edit(&document).is_none());
+        document = Document::new(Contents::read_as(&path, Some(Encoding::EucJp)).unwrap());
+        assert_eq!(document.format().encoding, Encoding::Utf8);
+        assert!(file.edit(&document).is_none());
     }
 
     #[test]

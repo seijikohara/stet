@@ -2,8 +2,8 @@
 
 use std::{fs, path::PathBuf};
 
-use super::Library;
-use crate::Control;
+use super::{Encodings, Library};
+use crate::{Control, document::Encoding};
 
 pub(super) struct Folder(tempfile::TempDir);
 
@@ -38,6 +38,12 @@ impl Folder {
 
     pub(super) fn open(&self) -> Library {
         Library::open(self.0.path(), &Control::default()).unwrap()
+    }
+
+    /// Opens the folder with the encoding that the user selected for a file.
+    pub(super) fn open_as(&self, path: &str, encoding: Encoding) -> Library {
+        let encodings = Encodings::from([(self.path(path), encoding)]);
+        Library::open_as(self.0.path(), encodings, &Control::default()).unwrap()
     }
 
     pub(super) fn update(&self, library: &Library, changed: &[&str]) -> bool {

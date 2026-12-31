@@ -39,6 +39,8 @@ pub struct FileEdit {
     pub replacements: Vec<Replacement>,
     /// The page that the ranges refer to.
     page: Arc<Page>,
+    /// The encoding of the page.
+    encoding: Encoding,
 }
 
 /// A finished rename. [`Renamed::undo`] takes it back.
@@ -105,10 +107,11 @@ impl Index {
     /// Returns [`Error::Canceled`] after a cancellation.
     pub fn rename(&self, from: &Path, to: &Path, control: &Control) -> Result<Rename, Error> {
         let after = self.moved(from, to);
-        let edits = parallel::map(&self.pages(), control, |(path, page)| FileEdit {
-            path: Arc::clone(path),
-            replacements: self.new_targets(path, page, (from, to), &after),
+        let edits = parallel::map(&self.files_with_pages(), control, |(file, page)| FileEdit {
+            path: Arc::clone(&file.path),
+            replacements: self.new_targets(&file.path, page, (from, to), &after),
             page: Arc::clone(page),
+            encoding: file.encoding,
         })?;
         let uncertain = parallel::map(self.problems(), control, |problem| {
             let path = &problem.path;
@@ -216,12 +219,8 @@ impl Rename {
     ///   the operating system refuses the step.
     pub fn apply(&self) -> Result<Renamed, RenameFailure> {
         let changes = self.edits.iter().map(|edit| {
-            let contents = Contents::read(&edit.path)?;
-            if contents.text() != edit.page.text {
-                return Err(Error::ChangedOnDisk(edit.path.to_path_buf()));
-            }
-            let path = edit.path.to_path_buf();
-            Ok(FileChange::new(path, contents, &edit.replacements))
+            let text = &edit.page.text;
+            FileChange::of_file(&edit.path, text, edit.encoding, &edit.replacements)
         });
         let changes = changes.collect::<Result<Vec<_>, _>>();
         changes
@@ -641,6 +640,28 @@ mod tests {
         fs::create_dir(folder.path("a")).unwrap();
         let renamed = plan.apply().unwrap();
         assert_eq!(renamed.uncertain, paths(["a/b/link.md", "a/b/店.md"]));
+    }
+
+    #[test]
+    fn changes_the_links_in_the_selected_encoding() {
+        // The bytes start with `他` in EUC-JP, and with `¾` in UTF-8.
+        const OLD: &[u8] = b"\xC2\xBE [b](<b.md>)";
+        const NEW: &[u8] = b"\xC2\xBE [b](<\xBA\xEE \xB6\xC8.md>)";
+        let folder = Folder::new(&[("a.md", ""), ("b.md", "")]);
+        let path = folder.path("a.md");
+        fs::write(&path, OLD).unwrap();
+        let index = folder.open_as("a.md", Encoding::EucJp).index();
+        let (from, to) = (folder.path("b.md"), folder.path("作 業.md"));
+        let plan = index.rename(&from, &to, &Control::default()).unwrap();
+        let renamed = plan.apply().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), NEW);
+        renamed.undo().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), OLD);
+        // Another application saves the same text in UTF-8.
+        folder.write("a.md", "他 [b](<b.md>)");
+        let failure = plan.apply().unwrap_err();
+        assert!(matches!(failure.error, Error::ChangedOnDisk(_)));
+        assert!(failure.partial.is_none() && from.exists());
     }
 
     #[test]
