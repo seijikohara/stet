@@ -114,6 +114,7 @@ The modules in the table contain the most important decisions:
 | `stet_core/src/document` | The text, the undo steps, the merge with another version, and the safe replacement of a file |
 | `stet_core/src/document/encoding.rs` | Finds the encoding of a file, replaces similar signs in the typed text, and refuses text that the encoding would change |
 | `stet_core/src/document/known.rs` | Connects a known encoding with the bytes of the file. After a change by another app, the encoding decides only about a file without Japanese text, and can add a question |
+| `stet_core/src/document/flush.rs` | Waits until a volume has the bytes of a file, also on a network volume that cannot empty the memory of its disk |
 | `stet_core/src/document/conflict.rs` | Moves the open conflicts with each change of the text |
 | `stet_core/src/markdown` | Divides the text into blocks, and updates only the changed blocks |
 | `stet_core/src/editing` | Changes formats, lists, and tables with the smallest edit |

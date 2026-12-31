@@ -6877,6 +6877,7 @@ dependencies = [
  "memchr",
  "pulldown-cmark",
  "regex",
+ "rustix",
  "sha2",
  "strsim",
  "tempfile",
