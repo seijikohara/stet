@@ -150,19 +150,28 @@ fn the_return_key_does_not_remove_all_matches(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_file_with_two_possible_encodings_stays(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &FILES);
-    let bytes = encoded(HALF_WIDTH, Encoding::ShiftJis);
-    fs::write(scene.path("kana.md"), &bytes).unwrap();
+    // The bytes of the second text are also valid in UTF-8.
+    let files = [
+        ("kana.md", encoded(HALF_WIDTH, Encoding::ShiftJis)),
+        ("kanji.md", encoded("job: 店名\n", Encoding::EucJp)),
+    ];
+    for (name, bytes) in &files {
+        fs::write(scene.path(name), bytes).unwrap();
+    }
     scene.press("cmd-r");
     let reports = scene.reports();
     scene.prepare_replacement("job", "作業");
     scene.click("replace");
-    assert_eq!(fs::read(scene.path("kana.md")).unwrap(), bytes);
+    for (name, bytes) in files {
+        assert_eq!(fs::read(scene.path(name)).unwrap(), bytes, "{name}");
+    }
     assert_eq!(scene.read("b.md"), "The 作業.\n");
     assert_eq!(
         reports.take(),
         [
-            "Replaced 3 matches in 2 documents. Stet did not change 1 document. kana.md can have \
-             several encodings. Open the file, and convert it to UTF-8."
+            "Replaced 3 matches in 2 documents. Stet did not change 2 documents. kana.md can have \
+             several encodings. Open the file, and convert it to UTF-8. kanji.md can have several \
+             encodings. Open the file, and convert it to UTF-8."
         ]
     );
 }

@@ -2,7 +2,7 @@
 
 use stet_core::document::Encoding;
 
-use super::*;
+use super::{encodings::encoded, *};
 use crate::settings::SavedTab;
 
 /// The app opened the documents after this time.
@@ -62,20 +62,26 @@ fn a_quick_quit_keeps_the_list_of_the_documents(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_app_remembers_the_encoding_of_a_document(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("b.md", "")]);
-    // The bytes are `あ` in EUC-JP, and `､｢` in Shift_JIS.
-    let path = scene.path("a.md");
-    fs::write(&path, [0xA4, 0xA2]).unwrap();
-    scene.workspace(|workspace, window, cx| {
-        workspace.open_file_as(path, Encoding::EucJp, Target::Unchanged, window, cx);
-    });
+    // The bytes are also valid in Shift_JIS, and the last two texts are valid in UTF-8.
+    let texts = ["あ", "店名", "他"];
+    for text in texts {
+        let path = scene.path(&format!("{text}.md"));
+        fs::write(&path, encoded(text, Encoding::EucJp)).unwrap();
+        scene.workspace(|workspace, window, cx| {
+            workspace.open_file_as(path, Encoding::EucJp, Target::Unchanged, window, cx);
+        });
+    }
     let saved = serde_json::to_string(&scene.saved_tabs()).unwrap();
     let saved: Vec<SavedTab> = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved, scene.saved_tabs());
     scene.quit_at_once();
     scene.start();
     scene.finish_start();
-    assert_eq!(scene.names(), ["a.md"]);
-    assert_eq!(scene.text(), "あ");
+    assert_eq!(scene.names(), texts.map(|text| format!("{text}.md")));
+    for (index, text) in texts.into_iter().enumerate() {
+        scene.workspace(|workspace, _, cx| workspace.activate(index, cx));
+        assert_eq!(scene.text(), text);
+    }
 }
 
 #[test]
