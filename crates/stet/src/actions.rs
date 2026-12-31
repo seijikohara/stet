@@ -207,7 +207,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-z", Run(Command::Undo), window),
         KeyBinding::new("shift-cmd-z", Run(Command::Redo), window),
     ]);
-    let list = Some(LIST_CONTEXT);
+    // The menu of a row is an element of the list. Its keys must not operate the list.
+    let list = Some("StetList && !PopupMenu");
     cx.bind_keys([
         KeyBinding::new("down", SelectNext, list),
         KeyBinding::new("up", SelectPrevious, list),

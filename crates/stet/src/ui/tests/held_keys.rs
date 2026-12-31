@@ -36,7 +36,8 @@ fn edits(scene: &mut Scene<'_>) -> bool {
     scene.act(|window, cx| editor.focus_handle(cx).is_focused(window))
 }
 
-fn open_menu(
+/// Opens the menu of an element with the right mouse button.
+pub(super) fn open_menu(
     scene: &mut Scene<'_>,
     group: impl Into<gpui_kit::ElementId>,
     id: gpui_kit::ElementId,
@@ -96,10 +97,12 @@ fn a_held_key_on_a_tab_or_in_its_menu_changes_no_text(cx: &mut TestAppContext) {
         scene.press("down");
         check(&mut scene, key, &["b.md"], SECOND);
     }
-    let mut scene = two(cx);
-    open_menu(&mut scene, ("files", 0_usize), ("row", 0_usize).into());
-    scene.press("down");
-    check(&mut scene, "enter", &["b.md", "a.md", "Untitled"], "");
+    for key in RETURN_AND_SPACE {
+        let mut scene = two(cx);
+        open_menu(&mut scene, ("files", 0_usize), ("row", 0_usize).into());
+        scene.press("down");
+        check(&mut scene, key, &["b.md", "a.md", "Untitled"], "");
+    }
 }
 
 #[gpui_kit::test]

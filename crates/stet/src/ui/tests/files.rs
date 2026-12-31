@@ -4,7 +4,7 @@ use std::process::Command as Process;
 
 use stet_core::document::Encoding;
 
-use super::{encodings::encoded, *};
+use super::{encodings::encoded, held_keys::open_menu, *};
 
 /// Changes the permissions with `chmod`. The mode `+a` prevents the replacement of a file,
 /// although its content is writable. No check before the write finds the problem.
@@ -67,6 +67,21 @@ fn the_trash_has_the_latest_text(cx: &mut TestAppContext) {
     assert_eq!(scene.read("sub.trash/b.md"), "Not Two.\n");
     assert!(scene.names().is_empty());
     assert!(!scene.has_message());
+}
+
+#[gpui_kit::test]
+fn the_menu_of_a_file_keeps_the_selected_file(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("a.md", "One.\n"), ("b.md", "Two.\n")]);
+    scene.keep_trash();
+    scene.open("a.md", "One");
+    scene.press("cmd-1 down down");
+    open_menu(&mut scene, ("files", 0_usize), ("row", 0_usize).into());
+    // The list below the menu has the same key.
+    scene.press("cmd-backspace");
+    assert_eq!(scene.read("a.md"), "One.\n");
+    assert_eq!(scene.read("b.md"), "Two.\n");
+    scene.press("escape cmd-backspace");
+    assert_eq!(scene.read("b.trash"), "Two.\n");
 }
 
 #[gpui_kit::test]
