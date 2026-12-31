@@ -53,7 +53,7 @@ impl Editor {
 impl EntityInputHandler for Editor {
     /// macOS gives a key to the input method first if the editor accepts text. A Japanese
     /// input method would then insert the repeats of the Space key before
-    /// [`Editor::on_first_key`] sees them.
+    /// `Editor::on_first_key` sees them.
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
         !self.is_waiting
     }
