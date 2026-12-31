@@ -25,6 +25,10 @@ pub const TEMPORARY_PREFIX: &str = ".stet-";
 /// The permissions of a new file before the process applies its `umask`.
 const NEW_FILE_MODE: u32 = 0o666;
 
+/// The number of bytes in UTF-8 at the start of a long text that can show its encoding. The
+/// bytes contain about 5,000 Japanese characters.
+const SAMPLE_LENGTH: usize = 16 * 1024;
+
 /// The reason for a save that stopped before it replaced the file.
 const CHANGED_DURING_SAVE: &str = "another application changed the file";
 
@@ -192,14 +196,38 @@ impl Contents {
     /// contents. The application then has to remember [`Contents::known_encoding`].
     pub fn hides_encoding(&self) -> bool {
         // The bytes of these characters are the same in all encodings without a mark.
-        if self.text().is_ascii() {
-            return false;
-        }
+        !self.text().is_ascii() && !self.start_shows_encoding() && !self.shows_encoding()
+    }
+
+    /// Returns whether [`Contents::read`] would find the encoding, or whether no file can have
+    /// the contents.
+    fn shows_encoding(&self) -> bool {
         let Ok(bytes) = self.to_bytes() else {
-            return false;
+            return true;
         };
         let found = Self::from_bytes(bytes);
-        !found.is_ok_and(|found| found.format.encoding == self.format.encoding)
+        found.is_ok_and(|found| found.format.encoding == self.format.encoding)
+    }
+
+    /// Returns whether the first lines of a long Japanese text show the encoding of all its
+    /// bytes. The analysis of 14 MB needs more than one second, and the end of the application
+    /// waits for it.
+    ///
+    /// Bytes that another encoding cannot read in the first lines also prevent the other
+    /// encoding for the complete file. The sample ends with a line, because no character
+    /// contains the byte of a line break.
+    fn start_shows_encoding(&self) -> bool {
+        let text = self.text();
+        if !self.format.encoding.is_japanese() || text.len() <= SAMPLE_LENGTH {
+            return false;
+        }
+        let sample = &text[..text.floor_char_boundary(SAMPLE_LENGTH)];
+        // A file with a null character is not a text file.
+        let end = sample.rfind('\n').filter(|_| !text.contains('\0'));
+        end.is_some_and(|end| {
+            let sample = Self::new(&sample[..=end], self.format);
+            !sample.text().is_ascii() && sample.shows_encoding()
+        })
     }
 
     /// Replaces a file in one step, and keeps its permissions and its extended
@@ -598,6 +626,51 @@ mod tests {
     fn protect(program: &str, change: &[&str], path: &Path) {
         let status = Command::new(program).args(change).arg(path).status();
         assert!(status.unwrap().success(), "{change:?}");
+    }
+
+    #[test]
+    fn the_first_lines_show_the_encoding_of_a_long_text() {
+        let long = |line: &str| line.repeat(SAMPLE_LENGTH / line.len() + 1);
+        // The last value is whether the first lines are sufficient.
+        let texts = [
+            ("これはメモです。\n", "", true),
+            ("次回の会議では、議事録と予算を確認します。\n", "ｱｲｳｴ", true),
+            (
+                "# 会議の job\n\n内容と予算の配分を確認します。\n",
+                "Ａ",
+                true,
+            ),
+            // The analysis reads the complete text.
+            ("A job.\n", "他", false),
+            ("A job.\n", "これはメモです。", false),
+            ("これはメモです。", "", false),
+            ("これはメモです。\n", "\0", false),
+            ("ｱｲｳｴ\n", "", false),
+            ("ｱｲｳｴ\n", "これはメモです。", false),
+        ];
+        for (encoding, line_ending) in [
+            (Encoding::ShiftJis, LineEnding::Lf),
+            (Encoding::EucJp, LineEnding::CrLf),
+        ] {
+            for (line, end, is_sufficient) in texts {
+                let format = Format {
+                    encoding,
+                    line_ending,
+                };
+                let contents = Contents::new(long(line) + end, format);
+                let shows_encoding = contents.shows_encoding();
+                assert_eq!(contents.hides_encoding(), !shows_encoding, "{line}{end}");
+                let is_found = contents.start_shows_encoding();
+                assert_eq!(is_found, is_sufficient, "{encoding:?}: {line}{end}");
+            }
+        }
+        let format = Format {
+            encoding: Encoding::EucJp,
+            ..Format::default()
+        };
+        assert!(!Contents::new("これはメモです。\n", format).start_shows_encoding());
+        let utf_8 = Contents::new(long("これはメモです。\n"), Format::default());
+        assert!(!utf_8.start_shows_encoding() && !utf_8.hides_encoding());
     }
 
     #[test]
