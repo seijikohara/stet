@@ -30,6 +30,8 @@ pub struct Note {
     pub decision: Decision,
     /// Whether the user decided to keep the text.
     pub is_kept: bool,
+    /// The language of an unknown word. The other findings have no language.
+    pub language: Option<String>,
 }
 
 impl Note {
@@ -40,6 +42,7 @@ impl Note {
             decision: Decision::new(text, &block, &finding),
             finding,
             is_kept: false,
+            language: None,
         }
     }
 }
@@ -77,6 +80,8 @@ impl Note {
         let replacements = &self.finding.replacements;
         match self.finding.rule {
             Rule::LongSentence | Rule::ManyCommas => NoteKind::Split,
+            // The replacements arrive when the card opens.
+            Rule::Spelling => NoteKind::Replace,
             _ if replacements.is_empty() => NoteKind::Check,
             _ if replacements.iter().all(|new| new.text.is_empty()) => NoteKind::Delete,
             _ => NoteKind::Replace,

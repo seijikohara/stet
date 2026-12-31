@@ -444,17 +444,6 @@ impl Tab {
             });
             let found = answer.await?;
             this.update(cx, |this, _| this.spelling.record(request, found))?;
-            while let Some(word) = this.update(cx, |this, _| {
-                let glossary = this.options.glossary();
-                this.spelling.next_without_guesses(texts, glossary)
-            })? {
-                this.update(cx, |this, cx| {
-                    let guesses = (Environment::get(cx).guess_words)(&word.0, &word.1);
-                    this.spelling.record_guesses(word, guesses);
-                })?;
-                // Each word takes some milliseconds. The window can react between them.
-                cx.background_spawn(async {}).await;
-            }
             this.update(cx, |this, cx| this.show_spelling(texts, cx))?;
         }
         this.update(cx, |this, cx| this.show_spelling(texts, cx))
@@ -466,7 +455,10 @@ impl Tab {
         let markdown = self.editor.read(cx).markdown();
         let new: Vec<_> = findings
             .into_iter()
-            .map(|finding| Note::new(finding, &self.text, markdown))
+            .map(|(finding, language)| Note {
+                language: Some(language),
+                ..Note::new(finding, &self.text, markdown)
+            })
             .collect();
         let old = self.notes.iter().filter(|note| is_spelling(note));
         if old.eq(new.iter()) {
@@ -559,8 +551,31 @@ impl Tab {
     /// Opens the card of a note, or closes the card.
     pub fn show_note(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         self.open_note = index.filter(|index| *index < self.notes.len());
+        if let Some(index) = self.open_note {
+            self.suggest(index, cx);
+        }
         cx.emit(TabEvent::Scrolled);
         cx.notify();
+    }
+
+    /// Adds the suggestions of macOS to the notes with the same unknown word. macOS needs
+    /// some milliseconds for a new word, so the app asks only for the word that the user
+    /// reads.
+    pub fn suggest(&mut self, index: usize, cx: &App) {
+        let note = &self.notes[index];
+        let word = &self.text[note.finding.range.clone()];
+        let Some(language) = note.language.clone() else {
+            return;
+        };
+        let guess = Environment::get(cx).guess_words;
+        let guesses = self.spelling.guesses(word, &language, guess);
+        for note in &mut self.notes {
+            let is_same = note.language.as_ref() == Some(&language)
+                && self.text[note.finding.range.clone()] == *word;
+            if is_same && note.finding.replacements.is_empty() {
+                note.finding.suggest(guesses);
+            }
+        }
     }
 
     /// Replaces the text of a note with one of its replacements.

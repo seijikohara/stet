@@ -18,7 +18,7 @@ const SEPARATOR: &str = "\n\n";
 pub struct Spelling {
     /// The unknown words of each paragraph, without guesses.
     paragraphs: HashMap<String, Vec<Misspelling>>,
-    /// The guesses for a word in a language.
+    /// The guesses for a word in a language. Only a word with an open card needs them.
     guesses: HashMap<(String, String), Vec<String>>,
 }
 
@@ -75,56 +75,45 @@ impl Spelling {
         }
     }
 
-    /// Returns a word and its language if the document needs guesses for it.
-    pub fn next_without_guesses(
-        &self,
-        texts: &[SpellingText],
-        glossary: &[Term],
-    ) -> Option<(String, String)> {
-        self.mistakes(texts, glossary)
-            .map(|(text, word)| (text.text[word.range].to_owned(), word.language))
-            .find(|word| !self.guesses.contains_key(word))
+    /// Returns the guesses for a word in a language, and asks `guess` for a new word.
+    pub fn guesses(
+        &mut self,
+        word: &str,
+        language: &str,
+        guess: fn(&str, &str) -> Vec<String>,
+    ) -> &[String] {
+        let key = (word.to_owned(), language.to_owned());
+        self.guesses.entry(key).or_insert_with(|| {
+            let mut guesses = guess(word, language);
+            guesses.truncate(GUESS_LIMIT);
+            guesses
+        })
     }
 
-    /// Records the guesses for a word.
-    pub fn record_guesses(&mut self, word: (String, String), mut guesses: Vec<String>) {
-        guesses.truncate(GUESS_LIMIT);
-        self.guesses.insert(word, guesses);
-    }
-
-    /// Returns the findings for the paragraphs that macOS checked.
-    pub fn findings(&self, texts: &[SpellingText], glossary: &[Term]) -> Vec<Finding> {
-        self.mistakes(texts, glossary)
-            .filter_map(|(text, mut word)| {
-                let key = (
-                    text.text[word.range.clone()].to_owned(),
-                    word.language.clone(),
-                );
-                word.guesses = self.guesses.get(&key).cloned().unwrap_or_default();
-                text.finding(&word)
+    /// Returns the findings for the paragraphs that macOS checked, with the languages of the
+    /// words. A finding has the known guesses.
+    pub fn findings(&self, texts: &[SpellingText], glossary: &[Term]) -> Vec<(Finding, String)> {
+        let words = texts.iter().flat_map(|text| {
+            let words = self.paragraphs.get(&text.text).into_iter().flatten();
+            words.map(move |word| (text, word))
+        });
+        words
+            .filter_map(|(text, word)| {
+                let word = UnknownWord {
+                    range: word.range.clone(),
+                    language: word.language.clone(),
+                };
+                if !text.is_mistake(&word, glossary) {
+                    return None;
+                }
+                let mut finding = text.finding(&word)?;
+                let key = (text.text[word.range].to_owned(), word.language);
+                if let Some(guesses) = self.guesses.get(&key) {
+                    finding.suggest(guesses);
+                }
+                Some((finding, key.1))
             })
             .collect()
-    }
-
-    fn mistakes<'a>(
-        &'a self,
-        texts: &'a [SpellingText],
-        glossary: &'a [Term],
-    ) -> impl Iterator<Item = (&'a SpellingText, UnknownWord)> {
-        texts
-            .iter()
-            .flat_map(|text| {
-                let words = self.paragraphs.get(&text.text).into_iter().flatten();
-                words.map(move |word| {
-                    let word = UnknownWord {
-                        range: word.range.clone(),
-                        language: word.language.clone(),
-                        guesses: Vec::new(),
-                    };
-                    (text, word)
-                })
-            })
-            .filter(|(text, word)| text.is_mistake(word, glossary))
     }
 }
 
@@ -166,8 +155,9 @@ mod tests {
         let answer = found(&request.text);
         spelling.record(request, answer);
         assert_eq!(spelling.next_request(&old), None);
-        let ranges = |findings: Vec<Finding>| -> Vec<_> {
-            findings.into_iter().map(|finding| finding.range).collect()
+        let ranges = |findings: Vec<(Finding, String)>| -> Vec<_> {
+            let findings = findings.into_iter();
+            findings.map(|(finding, _)| finding.range).collect()
         };
         assert_eq!(ranges(spelling.findings(&old, &[])), [4..7, 32..35, 42..45]);
 
@@ -200,12 +190,18 @@ mod tests {
         let request = spelling.next_request(&texts).unwrap();
         let answer = found(&request.text);
         spelling.record(request, answer);
-        let word = spelling.next_without_guesses(&texts, &[]).unwrap();
-        assert_eq!(word, ("teh".to_owned(), "en".to_owned()));
-        spelling.record_guesses(word, vec!["the".to_owned(); GUESS_LIMIT + 1]);
-        assert_eq!(spelling.next_without_guesses(&texts, &[]), None);
-        for finding in spelling.findings(&texts, &[]) {
-            assert_eq!(finding.replacements.len(), GUESS_LIMIT);
-        }
+        let known = |spelling: &Spelling| {
+            let findings = spelling.findings(&texts, &[]).into_iter();
+            findings
+                .map(|(finding, language)| (finding.replacements.len(), language))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(known(&spelling), [(0, "en".into()), (0, "en".into())]);
+        let guess = |_: &str, _: &str| vec!["the".to_owned(); GUESS_LIMIT + 1];
+        assert_eq!(spelling.guesses("teh", "en", guess).len(), GUESS_LIMIT);
+        let again = |_: &str, _: &str| panic!("the guesses are known");
+        assert_eq!(spelling.guesses("teh", "en", again).len(), GUESS_LIMIT);
+        let expected = (GUESS_LIMIT, "en".into());
+        assert_eq!(known(&spelling), [expected.clone(), expected]);
     }
 }

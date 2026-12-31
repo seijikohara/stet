@@ -308,6 +308,7 @@ The spelling check is off at first, because the dictionaries of macOS contain fe
 
 Stet marks each word that macOS does not know. Click a suggestion in the card to replace the word.
 
+- **Suggestions:** macOS supplies up to five suggestions for a word. Stet asks for them when the card opens.
 - **Languages:** macOS recognizes the language of each sentence. To select one language, open **System Settings** > **Keyboard**, click **Edit** next to the input sources, and change **Spelling**.
 - **Skipped text:** The check skips Japanese paragraphs, code, addresses, front matter, and quotations.
 - **Names:** The check skips words with a digit, an underscore, or a capital letter after the first letter. It also skips capitalized words inside a sentence, except in German.

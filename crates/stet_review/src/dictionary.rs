@@ -43,8 +43,6 @@ pub struct UnknownWord {
     pub range: Range<usize>,
     /// The code of the language, such as `en` or `de`.
     pub language: String,
-    /// The words that the writer can mean. The first one fits best.
-    pub guesses: Vec<String>,
 }
 
 impl SpellingText {
@@ -94,16 +92,11 @@ impl SpellingText {
         })
     }
 
-    /// Explains an unknown word, and suggests the guesses of the checker.
+    /// Explains an unknown word. [`Finding::suggest`] adds the guesses of the checker.
     pub fn finding(&self, word: &UnknownWord) -> Option<Finding> {
         let found = self.word_with(&word.range)?;
         let start = found.start + word.range.start - found.range.start;
         let range = start..start + word.range.len();
-        let advice = match word.guesses.as_slice() {
-            [] => "Correct the word, or keep it.".to_owned(),
-            [guess] => format!("Write “{guess}”, or keep the word."),
-            _ => "Select the correct word, or keep your text.".to_owned(),
-        };
         Some(Finding {
             rule: Rule::Spelling,
             severity: Rule::Spelling.severity(),
@@ -111,15 +104,8 @@ impl SpellingText {
                 "The dictionary of macOS does not contain “{}”.",
                 &self.text[word.range.clone()]
             ),
-            advice,
-            replacements: word
-                .guesses
-                .iter()
-                .map(|guess| Replacement {
-                    range: range.clone(),
-                    text: guess.clone(),
-                })
-                .collect(),
+            advice: "Correct the word, or keep it.".to_owned(),
+            replacements: Vec::new(),
             range,
         })
     }
@@ -136,6 +122,23 @@ impl SpellingText {
     }
 }
 
+impl Finding {
+    /// Suggests the words that the writer can mean with an unknown word. The first guess
+    /// fits best.
+    pub fn suggest(&mut self, guesses: &[String]) {
+        match guesses {
+            [] => return,
+            [guess] => self.advice = format!("Write “{guess}”, or keep the word."),
+            _ => "Select the correct word, or keep your text.".clone_into(&mut self.advice),
+        }
+        let replacements = guesses.iter().map(|guess| Replacement {
+            range: self.range.clone(),
+            text: guess.clone(),
+        });
+        self.replacements = replacements.collect();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,7 +151,6 @@ mod tests {
         UnknownWord {
             range: start..start + word.len(),
             language: "en".into(),
-            guesses: vec!["one".into(), "two".into()],
         }
     }
 
@@ -179,7 +181,14 @@ mod tests {
         let text = SpellingText::new(&prose).unwrap();
         assert_eq!(text.text, "A mispeled word and a well-knwon \u{FFFC} one.");
         for word in ["mispeled", "knwon"] {
-            let finding = text.finding(&unknown(&text, word)).unwrap();
+            let mut finding = text.finding(&unknown(&text, word)).unwrap();
+            let advice = finding.advice.clone();
+            finding.suggest(&[]);
+            assert_eq!(
+                (finding.advice.clone(), finding.replacements.len()),
+                (advice, 0)
+            );
+            finding.suggest(&["one".into(), "two".into()]);
             let range = finding.range.clone();
             assert_eq!(&source[range.start - START..range.end - START], word);
             assert_eq!(finding.replacements.len(), 2);
@@ -238,7 +247,6 @@ mod tests {
             let word = UnknownWord {
                 range: range.clone(),
                 language: String::new(),
-                guesses: Vec::new(),
             };
             assert_eq!(text.finding(&word), None, "{range:?}");
         }

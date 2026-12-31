@@ -163,6 +163,7 @@ impl DocumentPane {
         let Some(index) = current_note(&tab, cx) else {
             return;
         };
+        tab.update(cx, |tab, cx| tab.suggest(index, cx));
         let note = &tab.read(cx).notes()[index];
         if note.finding.replacements.len() == 1 {
             tab.update(cx, |tab, cx| tab.apply_note(index, 0, window, cx));
