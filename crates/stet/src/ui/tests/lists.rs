@@ -40,7 +40,7 @@ fn selected<'n>(scene: &mut Scene<'_>, role: Role, names: &[&'n str]) -> Vec<&'n
 }
 
 /// Presses a key until a list has the focus.
-fn reach(scene: &mut Scene<'_>, key: &str, list: &'static str) {
+pub(super) fn reach(scene: &mut Scene<'_>, key: &str, list: &'static str) {
     for _ in 0..STOP_LIMIT {
         scene.press(key);
         let (is_list, is_button) = scene.act(|window, _| {

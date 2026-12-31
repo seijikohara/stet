@@ -4,6 +4,7 @@ mod conflicts;
 mod encodings;
 mod export;
 mod files;
+mod held_keys;
 mod links;
 mod lists;
 mod quit;
@@ -134,7 +135,10 @@ impl<'a> Scene<'a> {
     /// Sends one press or one repeat of a key. As in macOS, the document gets the text of a
     /// key that no element used.
     fn key_down(&mut self, key: &'static str, is_held: bool) {
-        let keystroke = Keystroke::parse(key).unwrap();
+        let mut keystroke = Keystroke::parse(key).unwrap();
+        if key == "space" {
+            keystroke.key_char = Some(" ".to_owned());
+        }
         let event = KeyDownEvent {
             keystroke,
             is_held,

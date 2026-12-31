@@ -3,14 +3,61 @@
 use std::ops::Range;
 
 use gpui_kit::{
-    Bounds, ClipboardItem, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window,
+    Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Keystroke, Pixels, Point,
+    UTF16Selection, Window,
 };
 use stet_core::document::Selection;
 
 use super::{Editor, scroll::Follow};
-use crate::block::Caret;
+use crate::{
+    actions::{BackTab, LineBreak, PlainLineBreak, Tab},
+    block::Caret,
+};
+
+impl Editor {
+    /// Handles the keys until the first press in the editor. The method drops the repeats of a
+    /// key that the user pressed outside the editor.
+    pub(super) fn on_first_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_waiting {
+            return;
+        }
+        let Keystroke { key, modifiers, .. } = &event.keystroke;
+        if event.is_held {
+            if matches!(key.as_str(), "enter" | "space" | "tab") {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        self.is_waiting = false;
+        cx.notify();
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+            return;
+        }
+        // A waiting editor has no actions for the keys.
+        match (key.as_str(), modifiers.shift) {
+            ("enter", false) => self.on_line_break(&LineBreak, window, cx),
+            ("enter", true) => self.on_plain_line_break(&PlainLineBreak, window, cx),
+            ("tab", false) => self.on_tab(&Tab, window, cx),
+            ("tab", true) => self.on_back_tab(&BackTab, window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
 
 impl EntityInputHandler for Editor {
+    /// macOS gives a key to the input method first if the editor accepts text. A Japanese
+    /// input method would then insert the repeats of the Space key before
+    /// [`Editor::on_first_key`] sees them.
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        !self.is_waiting
+    }
+
     fn text_for_range(
         &mut self,
         range: Range<usize>,

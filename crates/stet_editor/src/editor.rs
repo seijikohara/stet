@@ -34,7 +34,7 @@ use self::{
     toolbar::Toolbar,
 };
 use crate::{
-    actions::{Command, EDITOR_CONTEXT, Run},
+    actions::{Command, EDITOR_CONTEXT, Run, WAITING_CONTEXT},
     block::Setting,
     element::EditorElement,
     flow::{Flow, Placed, Source, Viewport},
@@ -115,6 +115,10 @@ pub struct Editor {
     /// Whether the keys go to the editor when the window is active.
     is_focused: bool,
     is_active: bool,
+    /// Whether the editor waits for the first press of a key after it got the keyboard. The
+    /// key that moved the keyboard to the editor can still be down, and its repeats must not
+    /// change the text. A key with an action, such as an arrow key, does not end the wait.
+    is_waiting: bool,
     is_focus_mode: bool,
     marks: Marks,
     mark_positions: Vec<MarkPosition>,
@@ -174,6 +178,7 @@ impl Editor {
             frame: Frame::default(),
             is_focused: focus.is_focused(window),
             is_active: window.is_window_active(),
+            is_waiting: true,
             focus,
             is_focus_mode: false,
             marks: Marks::default(),
@@ -350,6 +355,7 @@ impl Editor {
         if state != (self.is_focused, self.is_active) {
             (self.is_focused, self.is_active) = state;
             if !self.is_focused {
+                self.is_waiting = true;
                 self.hide_toolbar();
             }
             self.pin(self.document.selection().head);
@@ -492,8 +498,13 @@ impl Render for Editor {
             })
             .relative()
             .size_full()
-            .key_context(EDITOR_CONTEXT)
+            .key_context(if self.is_waiting {
+                WAITING_CONTEXT
+            } else {
+                EDITOR_CONTEXT
+            })
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::on_first_key))
             .on_action(cx.listener(|editor, Run(command): &Run, window, cx| {
                 editor.edit(command.clone(), window, cx);
             }))
