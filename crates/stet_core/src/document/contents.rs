@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use tempfile::NamedTempFile;
+
 use super::{
     body::{Body, LineEnding},
     edit::Replacement,
@@ -172,18 +174,38 @@ impl Contents {
         let bytes = self.bytes_for(path)?;
         replace_file(&bytes, path, target).map_err(failed)
     }
+
+    /// Returns [`Error::Write`] when the user may not write a file, or may not create a
+    /// file in its folder. The function does not change the file.
+    pub(crate) fn check_access(path: &Path) -> Result<(), Error> {
+        let check = || {
+            let target = fs::canonicalize(path)?;
+            fs::OpenOptions::new().write(true).open(&target)?;
+            // The value deletes the file immediately.
+            temporary_file(&target).map(drop)
+        };
+        check().map_err(|source| Error::Write {
+            path: path.to_owned(),
+            source,
+        })
+    }
 }
 
-fn replace_file(bytes: &[u8], path: &Path, existing: Option<PathBuf>) -> io::Result<()> {
-    let target = existing.as_deref().unwrap_or(path);
+/// Creates an empty file next to `target`.
+fn temporary_file(target: &Path) -> io::Result<NamedTempFile> {
     let folder = target
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let temporary = tempfile::Builder::new()
+    tempfile::Builder::new()
         .prefix(TEMPORARY_PREFIX)
         .permissions(fs::Permissions::from_mode(NEW_FILE_MODE))
-        .tempfile_in(folder)?;
+        .tempfile_in(folder)
+}
+
+fn replace_file(bytes: &[u8], path: &Path, existing: Option<PathBuf>) -> io::Result<()> {
+    let target = existing.as_deref().unwrap_or(path);
+    let temporary = temporary_file(target)?;
     if existing.is_some() {
         // On macOS, the copy includes the permissions, the extended
         // attributes, and the access control list.

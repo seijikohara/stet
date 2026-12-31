@@ -75,7 +75,7 @@ pub use self::{
     finder::FoundFile,
     index::{Backlink, File, FileKind, Index, Problem, TagCount},
     page::{Heading, Page, PageLink, Tag, headings},
-    rename::{FileEdit, Rename, RenameFailure, Renamed},
+    rename::{FileEdit, PartialRename, Rename, RenameFailure, Renamed},
     replace::FileReplacement,
     resolve::Destination,
     search::{FileMatches, Pattern, SearchQuery, SearchResults},

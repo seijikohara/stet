@@ -56,7 +56,8 @@ impl FileChange {
     /// Returns an error unless the file has the old contents and can get the new ones.
     pub(super) fn check(&self) -> Result<(), Error> {
         self.new.bytes_for(&self.path)?;
-        self.expect(&self.old)
+        self.expect(&self.old)?;
+        Contents::check_access(&self.path)
     }
 
     /// Writes the new contents.

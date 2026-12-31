@@ -253,6 +253,8 @@ It writes the changed documents immediately.
 - **Undo:** To restore the name and all links, click **Undo** in the message, or select **Edit** > **Undo Changes of Files**.
 - **Later changes:** If a document with a corrected link changed after the rename, the undo changes nothing and names the document.
 - **Later links:** The undo does not correct links that you wrote after the rename.
+- **Files that Stet cannot write:** If a document with a link is read-only or locked, Stet changes nothing and names the document. The undo follows the same rule.
+- **Stopped undo:** If the undo cannot write a document after it started, it keeps the remaining changes. Correct the problem, and select **Undo Changes of Files** again.
 - **HTML:** Stet corrects `<a href>` and `<img src>`. It does not correct other attributes, such as `srcset`.
 - If Stet cannot save an open document of the folder, it does not rename the file.
 - If another app changed a listed document in the meantime, Stet stops before the first change.

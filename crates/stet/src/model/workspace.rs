@@ -43,6 +43,9 @@ const LONGEST_CHANGE_DELAY: Duration = Duration::from_secs(1);
 /// After this time, the window drew the documents of the last session, and the review read
 /// them. A document that ends the app does it in this time.
 const RESTORE_TIME: Duration = Duration::from_secs(5);
+/// The advice after a rename or an undo that stopped before its last file.
+const RESTORE_HELP: &str = "To restore all files, correct the problem, and select Edit > \
+                            Undo Changes of Files";
 /// The number of files that the list of files shows first.
 const RECENT_LIMIT: usize = 20;
 /// The dialog for the encoding shows this number of lines, so that two versions fit in it.
@@ -811,19 +814,27 @@ impl Workspace {
             cx.spawn(async move |this, cx| {
                 let result = moving.await;
                 let _ = this.update(cx, |this, cx| {
-                    let (renamed, error) = match result {
-                        Ok(renamed) => (Some(renamed), None),
+                    // A finished undo leaves nothing to take back.
+                    let (state, error) = match result {
+                        Ok(renamed) if is_undo => (Some((renamed, None)), None),
+                        Ok(renamed) => (Some((renamed.clone(), Some(renamed))), None),
                         Err(failure) => {
-                            let explanation = failure.to_string();
-                            (failure.renamed, Some(explanation))
+                            let explanation = if failure.partial.is_some() {
+                                format!("{failure}. {RESTORE_HELP}")
+                            } else {
+                                failure.to_string()
+                            };
+                            let state = failure
+                                .partial
+                                .map(|partial| (partial.renamed, Some(partial.remaining)));
+                            (state, Some(explanation))
                         }
                     };
                     let mut changed = vec![from.clone(), to.clone()];
-                    if let Some(renamed) = renamed {
-                        changed.extend(renamed.changes.iter().map(|change| change.path.clone()));
+                    if let Some((renamed, record)) = state {
+                        changed.extend(renamed.changes.into_iter().map(|change| change.path));
                         this.follow_move(&from, &to, cx);
-                        this.last_change =
-                            (!is_undo).then(|| LastChange::Rename(Arc::new(renamed)));
+                        this.last_change = record.map(Arc::new).map(LastChange::Rename);
                     }
                     for tab in tabs {
                         tab.update(cx, Tab::release);
@@ -1065,7 +1076,7 @@ fn rename_file(
         .update(saved, &control)
         .and_then(|_| library.index().rename(from, to, &control));
     plan.map_err(|error| RenameFailure {
-        renamed: None,
+        partial: None,
         error,
     })?
     .apply()

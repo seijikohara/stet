@@ -50,17 +50,27 @@ pub struct Renamed {
 /// Explains why [`Rename::apply`] or [`Renamed::undo`] stopped.
 #[derive(Debug, thiserror::Error)]
 pub struct RenameFailure {
-    /// The part of the operation that is complete, or `None` when nothing changed.
-    pub renamed: Option<Renamed>,
+    /// The files after the failure, or `None` when nothing changed.
+    pub partial: Option<Box<PartialRename>>,
     /// The reason.
     #[source]
     pub error: Error,
 }
 
+/// The state of the files after an operation that stopped before its last file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartialRename {
+    /// The part of the operation that is complete.
+    pub renamed: Renamed,
+    /// The changes that the user can still take back with [`Renamed::undo`]. After a failed
+    /// undo, they are the changes that it did not reach.
+    pub remaining: Renamed,
+}
+
 impl fmt::Display for RenameFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}", self.error)?;
-        if let Some(renamed) = &self.renamed {
+        if let Some(PartialRename { renamed, .. }) = self.partial.as_deref() {
             let count = renamed.changes.len();
             let noun = if count == 1 { "file" } else { "files" };
             let name = renamed.to.file_name().unwrap_or_default();
@@ -159,7 +169,8 @@ fn local_path(destination: Destination) -> Option<PathBuf> {
 impl Rename {
     /// Moves the file or the folder, and changes the links on the disk.
     ///
-    /// The function first checks all files, so most failures change nothing.
+    /// The function first checks that it can read and write all files, so most failures
+    /// change nothing.
     ///
     /// # Errors
     ///
@@ -181,49 +192,88 @@ impl Rename {
         });
         let changes = changes.collect::<Result<Vec<_>, _>>();
         changes
-            .map_err(|error| RenameFailure {
-                renamed: None,
-                error,
-            })
+            .map_err(Stopped::from)
             .and_then(|changes| move_files(&self.from, &self.to, changes))
+            .map_err(|stopped| {
+                stopped.explain(|renamed, _| PartialRename {
+                    remaining: renamed.clone(),
+                    renamed,
+                })
+            })
     }
 }
 
 impl Renamed {
     /// Moves the file or the folder back, and restores the old links.
     ///
-    /// The function first checks that no file with new links changed after the rename. The
-    /// other files keep their text.
+    /// The function first checks that no file with new links changed after the rename, and
+    /// that it can write the files. The other files keep their text.
     ///
     /// # Errors
     ///
-    /// The errors are the same as for [`Rename::apply`].
+    /// The errors are the same as for [`Rename::apply`]. [`PartialRename::remaining`] can
+    /// complete the undo after the correction of the problem.
     pub fn undo(&self) -> Result<Self, RenameFailure> {
         let changes = self.changes.iter().map(FileChange::reversed).collect();
-        move_files(&self.to, &self.from, changes)
+        move_files(&self.to, &self.from, changes).map_err(|stopped| {
+            stopped.explain(|renamed, rest| PartialRename {
+                renamed,
+                remaining: Self {
+                    // The old name is back already.
+                    from: self.from.clone(),
+                    to: self.from.clone(),
+                    changes: rest.iter().map(FileChange::reversed).collect(),
+                },
+            })
+        })
+    }
+}
+
+/// The end of [`move_files`] after an error.
+struct Stopped {
+    /// The complete part, and the changes after it, or `None` when nothing changed. The
+    /// paths are the ones after the move.
+    parts: Option<Box<(Renamed, Vec<FileChange>)>>,
+    error: Error,
+}
+
+impl From<Error> for Stopped {
+    fn from(error: Error) -> Self {
+        Self { parts: None, error }
+    }
+}
+
+impl Stopped {
+    fn explain(
+        self,
+        partial: impl FnOnce(Renamed, Vec<FileChange>) -> PartialRename,
+    ) -> RenameFailure {
+        RenameFailure {
+            partial: self.parts.map(|parts| Box::new(partial(parts.0, parts.1))),
+            error: self.error,
+        }
     }
 }
 
 /// Checks the files, moves one file or folder, and then changes the files. The paths of
 /// `changes` are the ones before the move.
-fn move_files(from: &Path, to: &Path, changes: Vec<FileChange>) -> Result<Renamed, RenameFailure> {
-    let checked = changes.iter().try_for_each(FileChange::check);
-    checked
-        .and_then(|()| move_file(from, to))
-        .map_err(|error| RenameFailure {
-            renamed: None,
-            error,
-        })?;
+fn move_files(from: &Path, to: &Path, changes: Vec<FileChange>) -> Result<Renamed, Stopped> {
+    changes.iter().try_for_each(FileChange::check)?;
+    move_file(from, to)?;
     let mut renamed = Renamed {
         from: from.to_owned(),
         to: to.to_owned(),
         changes: Vec::new(),
     };
-    for mut change in changes {
+    let mut changes = changes.into_iter().map(|mut change| {
         change.path = moved(&change.path, from, to);
+        change
+    });
+    while let Some(change) = changes.next() {
         if let Err(error) = change.apply() {
-            return Err(RenameFailure {
-                renamed: Some(renamed),
+            let rest = std::iter::once(change).chain(changes).collect();
+            return Err(Stopped {
+                parts: Some(Box::new((renamed, rest))),
                 error,
             });
         }
@@ -233,6 +283,10 @@ fn move_files(from: &Path, to: &Path, changes: Vec<FileChange>) -> Result<Rename
 }
 
 fn move_file(from: &Path, to: &Path) -> Result<(), Error> {
+    if from == to {
+        // An undo continues after its move.
+        return Ok(());
+    }
     let failed = |source| Error::Move {
         path: from.to_owned(),
         source,
@@ -251,7 +305,7 @@ fn move_file(from: &Path, to: &Path) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::{os::unix::fs::PermissionsExt as _, process::Command};
 
     use super::*;
     use crate::library::testing::Folder;
@@ -399,42 +453,140 @@ mod tests {
         let folder = Folder::new(&[("a.md", ""), ("b.md", "[a](a.md)"), ("c.md", "")]);
         let failure = rename(&folder, "a.md", "c.md").apply().unwrap_err();
         assert!(matches!(failure.error, Error::AlreadyExists(_)));
-        assert!(failure.renamed.is_none());
+        assert!(failure.partial.is_none());
 
         let plan = rename(&folder, "a.md", "d.md");
         folder.write("b.md", "changed [a](a.md)");
         let failure = plan.apply().unwrap_err();
         assert!(matches!(failure.error, Error::ChangedOnDisk(_)));
-        assert!(folder.path("a.md").exists() && failure.renamed.is_none());
+        assert!(folder.path("a.md").exists() && failure.partial.is_none());
 
         let failure = rename(&folder, "a.md", "none/a.md").apply().unwrap_err();
         assert!(matches!(failure.error, Error::Move { .. }));
         assert_eq!(folder.read("b.md"), "changed [a](a.md)");
     }
 
+    /// Runs a tool of macOS on a file of the folder.
+    fn run(program: &str, arguments: &[&str], path: &Path) {
+        let output = Command::new(program).args(arguments).arg(path).output();
+        let output = output.unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    /// Prevents the replacement of a file, although its content is writable. No check
+    /// before the write finds the problem.
+    fn protect(path: &Path) {
+        run("/bin/chmod", &["+a", "everyone deny delete"], path);
+    }
+
+    /// Takes [`protect`] back for all files, also for the copy of a stopped write.
+    fn release(folder: &Folder) {
+        run("/bin/chmod", &["-RN"], &folder.path(""));
+    }
+
+    const LINKS: [(&str, &str); 4] = [
+        ("a.md", "[self](a.md)"),
+        ("b.md", "[a](a.md)"),
+        ("c.md", "[a](a.md)\r\n"),
+        ("sub/d.md", "[a](../a.md)"),
+    ];
+
+    /// Checks that the files are the ones of [`LINKS`].
+    fn check_old_files(folder: &Folder) {
+        for (name, text) in LINKS {
+            assert_eq!(folder.read(name), text, "{name}");
+        }
+        assert!(!folder.path("z.md").exists());
+    }
+
     #[test]
-    fn reports_the_changed_files_after_a_failure() {
-        let folder = Folder::new(&[
-            ("a.md", "[self](a.md)"),
-            ("b.md", "[a](a.md)"),
-            ("c.md", "[a](a.md)"),
-        ]);
-        let read_only = fs::Permissions::from_mode(0o444);
-        fs::set_permissions(folder.path("b.md"), read_only).unwrap();
-        let failure = rename(&folder, "a.md", "z.md").apply().unwrap_err();
-        let renamed = failure.renamed.as_ref().unwrap();
-        assert_eq!(renamed.changes.len(), 1);
-        assert_eq!(renamed.changes[0].path, folder.path("z.md"));
+    fn changes_nothing_when_a_file_is_not_writable() {
+        let mode = |mode: u32| {
+            move |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let flag = |flag: &'static str| move |path: &Path| run("/usr/bin/chflags", &[flag], path);
+        type Change<'a> = &'a dyn Fn(&Path);
+        let cases: [(&str, Change<'_>, Change<'_>); 3] = [
+            ("c.md", &mode(0o444), &mode(0o644)),
+            ("c.md", &flag("uchg"), &flag("nouchg")),
+            ("sub", &mode(0o555), &mode(0o755)),
+        ];
+        for (name, close, open) in cases {
+            let folder = Folder::new(&LINKS);
+            let count = || fs::read_dir(folder.path("")).unwrap().count();
+            let files = count();
+            let path = folder.path(name);
+            let plan = rename(&folder, "a.md", "z.md");
+            close(&path);
+            let failure = plan.apply().unwrap_err();
+            open(&path);
+            assert!(matches!(&failure.error, Error::Write { path: file, .. }
+                if file.starts_with(&path)));
+            assert!(failure.partial.is_none());
+            check_old_files(&folder);
+
+            let renamed = plan.apply().unwrap();
+            close(&path);
+            let failure = renamed.undo().unwrap_err();
+            open(&path);
+            assert!(failure.partial.is_none());
+            assert_eq!(folder.read("b.md"), "[a](z.md)");
+            assert!(folder.path("z.md").exists() && !folder.path("a.md").exists());
+            assert_eq!(count(), files, "a check leaves no file");
+            // The same undo works after the correction of the problem.
+            renamed.undo().unwrap();
+            check_old_files(&folder);
+        }
+    }
+
+    #[test]
+    fn an_undo_restores_the_files_after_a_failure() {
+        let folder = Folder::new(&LINKS);
+        let plan = rename(&folder, "a.md", "z.md");
+        protect(&folder.path("c.md"));
+        let failure = plan.apply().unwrap_err();
         assert!(
-            matches!(&failure.error, Error::Write { path, .. } if *path == folder.path("b.md"))
+            matches!(&failure.error, Error::Write { path, .. } if *path == folder.path("c.md"))
         );
         let message = failure.to_string();
-        assert!(message.ends_with("The name is z.md, and Stet changed the links in 1 file"));
-        assert_eq!(folder.read("c.md"), "[a](a.md)");
-        // The undo also works for the finished part.
-        renamed.undo().unwrap();
-        assert_eq!(folder.read("a.md"), "[self](a.md)");
-        assert!(!folder.path("z.md").exists());
+        assert!(message.ends_with("The name is z.md, and Stet changed the links in 2 files"));
+        let partial = failure.partial.unwrap();
+        let paths: Vec<_> = partial
+            .renamed
+            .changes
+            .iter()
+            .map(|change| &change.path)
+            .collect();
+        assert_eq!(paths, [&folder.path("z.md"), &folder.path("b.md")]);
+        assert_eq!(folder.read("sub/d.md"), "[a](../a.md)");
+        // The files without a change do not prevent the undo.
+        partial.remaining.undo().unwrap();
+        check_old_files(&folder);
+        release(&folder);
+    }
+
+    #[test]
+    fn a_failed_undo_can_continue() {
+        let folder = Folder::new(&LINKS);
+        let renamed = rename(&folder, "a.md", "z.md").apply().unwrap();
+        protect(&folder.path("c.md"));
+        let failure = renamed.undo().unwrap_err();
+        let message = failure.to_string();
+        assert!(message.ends_with("The name is a.md, and Stet changed the links in 2 files"));
+        assert_eq!(folder.read("b.md"), "[a](a.md)");
+        assert_eq!(folder.read("c.md"), "[a](z.md)\r\n");
+        assert_eq!(folder.read("sub/d.md"), "[a](../z.md)");
+        // The second attempt has the same problem, and it loses nothing.
+        let failure = failure.partial.unwrap().remaining.undo().unwrap_err();
+        let remaining = failure.partial.unwrap().remaining;
+        assert_eq!(remaining.changes.len(), 2);
+        release(&folder);
+        // The rest does not depend on the renamed file.
+        folder.write("a.md", "other");
+        assert_eq!(remaining.undo().unwrap().changes.len(), 2);
+        assert_eq!(folder.read("a.md"), "other");
+        folder.write("a.md", LINKS[0].1);
+        check_old_files(&folder);
     }
 
     #[test]
@@ -461,7 +613,7 @@ mod tests {
         folder.write("c.md", "[a](z.md) and more");
         let failure = renamed.undo().unwrap_err();
         assert!(matches!(failure.error, Error::ChangedOnDisk(_)));
-        assert!(failure.renamed.is_none() && folder.path("z.md").exists());
+        assert!(failure.partial.is_none() && folder.path("z.md").exists());
         assert_eq!(folder.read("b.md"), "[a](z.md)");
 
         folder.write("c.md", "[a](z.md)");
