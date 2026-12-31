@@ -521,16 +521,13 @@ impl Workspace {
         let reading = cx.background_spawn({
             let (path, answer) = (path.clone(), answer.clone());
             async move {
-                if answer.is_some() {
-                    return Contents::read_known(&path, answer.as_ref());
-                }
-                // The app asks again about an uncertain file, so the user can correct the
-                // selection.
-                let found = Contents::read_known(&path, None)?;
-                if selected.is_none() {
-                    return Ok(found);
-                }
-                Contents::read_known(&path, selected.as_ref())
+                // The remembered encoding belongs to no bytes here. The app then asks again
+                // about an uncertain file, so the user can correct the selection.
+                let earlier = selected.map(|known| KnownEncoding {
+                    encoding: known.encoding,
+                    ..KnownEncoding::default()
+                });
+                Contents::read_known(&path, answer.or(earlier).as_ref())
             }
         });
         cx.spawn_in(window, async move |this, cx| {

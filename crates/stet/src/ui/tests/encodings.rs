@@ -372,8 +372,10 @@ fn the_app_remembers_an_encoding_that_the_saved_bytes_do_not_show(cx: &mut TestA
     assert!(scene.problems().is_empty());
     assert_eq!(scene.replace_and_undo("a.md", "作業"), TASK);
     assert_eq!(scene.bytes("a.md"), JOB);
+    // The first choice is the remembered encoding.
     scene.open_bytes("a.md", JOB);
-    assert!(!scene.asks());
+    assert!(scene.asks());
+    scene.click(("encoding", 0_usize));
     assert_eq!(scene.text(), "他 job\n");
 }
 
@@ -785,4 +787,22 @@ fn the_app_remembers_the_encoding_of_each_replacement(cx: &mut TestAppContext) {
     assert!(scene.problems().is_empty());
     let replaced = scene.replace_and_undo("a.md", "作業");
     assert_eq!(replaced, "café 作業\n".as_bytes());
+}
+#[gpui_kit::test]
+fn the_user_can_correct_a_wrong_selection(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    fs::write(scene.path("a.md"), JOB).unwrap();
+    scene.open_as("a.md", Encoding::EucJp);
+    scene.dispatch(actions::CloseTab);
+    let text = "café job\n";
+    scene.open_bytes("a.md", text.as_bytes());
+    scene.click(("encoding", 0_usize));
+    assert_eq!(scene.text(), "caf辿 job\n");
+    scene.dispatch(actions::CloseTab);
+    scene.open_bytes("a.md", text.as_bytes());
+    assert!(scene.asks());
+    // UTF-8 is the last choice.
+    scene.click(("encoding", 2_usize));
+    assert_eq!(scene.text(), text);
+    assert_eq!(scene.encoding(), Encoding::Utf8);
 }
