@@ -198,7 +198,7 @@ Stet lists the first 1,000 lines. It searches the saved files, so it does not fi
 4. Click **Replace**, or press <kbd>Return</kbd> in the field.
 
 - **Undo:** To restore all files, click **Undo** in the message, or select **Edit** > **Undo Changes of Files**.
-- **Limit of the undo:** Stet can undo only the last replacement in the folder or the last rename, until Stet quits. A replacement that changes no document keeps the undo of the command before it.
+- **Limit of the undo:** Stet can undo only the last replacement in the folder or the last rename, until Stet quits or opens another folder. A replacement that changes no document keeps the undo of the command before it.
 - **All matches:** Stet replaces all matches in the selected documents, also after the first 1,000 lines.
 - **Later changes:** If a file changed after the search, Stet keeps the file and names it in the message. The undo follows the same rule.
 - **Repeated undo:** If the undo does not restore a document, correct the problem, and select **Undo Changes of Files** again. The second undo changes only the remaining documents.

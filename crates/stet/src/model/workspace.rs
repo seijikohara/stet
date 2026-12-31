@@ -124,7 +124,7 @@ pub struct Workspace {
     watcher: Option<FolderWatcher>,
     /// The changed files that the app did not read yet.
     changed: Vec<PathBuf>,
-    /// The last command that changed files of the folder.
+    /// The last command that changed files of the folder. Another folder removes it.
     last_change: Option<LastChange>,
     refresh: Task<()>,
     /// Reads the changed files if the changes have no pause.
@@ -214,6 +214,12 @@ impl Workspace {
         self.index.as_ref()
     }
 
+    /// Returns the folder of the index. Without an open folder, it is the one that contains
+    /// the document.
+    fn root(&self) -> Option<&Path> {
+        self.index.as_ref().map(|index| index.root())
+    }
+
     /// Returns whether the app reads a folder for the first time.
     pub fn is_reading(&self) -> bool {
         self.is_reading
@@ -286,6 +292,9 @@ impl Workspace {
     fn install(&mut self, library: Library, is_folder: bool, cx: &mut Context<Self>) {
         let index = library.index();
         let root = index.root().to_owned();
+        if self.root() != Some(&root) {
+            self.last_change = None;
+        }
         self.is_reading = false;
         self.library = Some(Arc::new(library));
         self.index = Some(index);
@@ -816,12 +825,13 @@ impl Workspace {
             cx.spawn(async move |this, cx| {
                 let result = moving.await;
                 let _ = this.update(cx, |this, cx| {
+                    let is_same_folder = this.root() == Some(library.index().root());
                     // A finished undo leaves nothing to take back.
                     let (state, error) = match result {
                         Ok(renamed) if is_undo => (Some((renamed, None)), None),
                         Ok(renamed) => (Some((renamed.clone(), Some(renamed))), None),
                         Err(failure) => {
-                            let explanation = if failure.partial.is_some() {
+                            let explanation = if is_same_folder && failure.partial.is_some() {
                                 format!("{failure}. {RESTORE_HELP}")
                             } else {
                                 failure.to_string()
@@ -836,20 +846,23 @@ impl Workspace {
                     if let Some((renamed, record)) = state {
                         changed.extend(renamed.changes.into_iter().map(|change| change.path));
                         this.follow_move(&from, &to, cx);
-                        this.last_change = record.map(Arc::new).map(LastChange::Rename);
+                        if is_same_folder {
+                            this.last_change = record.map(Arc::new).map(LastChange::Rename);
+                        }
                     }
                     for tab in tabs {
                         tab.update(cx, Tab::release);
                     }
                     this.show_index(&library, cx);
                     this.files_changed(changed, cx);
+                    let can_undo = is_same_folder && !is_undo;
                     let (old, new) = (format::name(&from), format::name(&to));
                     match error {
                         Some(error) => this.fail(format!("Stet cannot rename {old}"), &error, cx),
                         None if is_undo => {
-                            this.report(format!("Restored the name {new}"), None, false, cx);
+                            this.report(format!("Restored the name {new}"), None, can_undo, cx);
                         }
-                        None => this.report(format!("Renamed {old} to {new}"), None, true, cx),
+                        None => this.report(format!("Renamed {old} to {new}"), None, can_undo, cx),
                     }
                 });
             })

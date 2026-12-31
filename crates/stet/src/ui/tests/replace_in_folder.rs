@@ -274,3 +274,35 @@ fn the_user_repeats_the_undo_of_an_unsaved_document(cx: &mut TestAppContext) {
     assert_eq!(scene.text(), "The job.\n");
     assert_eq!(scene.read("b.md"), FILES[1].1);
 }
+
+#[gpui_kit::test]
+fn another_folder_ends_the_undo(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &FILES);
+    let other = scene.path("other");
+    write(&other.join("d.md"), "The job.\n");
+    scene.prepare_replacement("job", "task");
+    scene.click("replace");
+    // The same folder keeps the undo.
+    let folder = scene.path("");
+    scene.workspace(|workspace, _, cx| workspace.open_folder(folder.clone(), cx));
+    assert!(scene.workspace(|workspace, _, _| workspace.can_undo_changes()));
+    scene.workspace(|workspace, _, cx| workspace.open_folder(other.clone(), cx));
+    assert!(!scene.workspace(|workspace, _, _| workspace.can_undo_changes()));
+    // The message of the replacement still has its button.
+    scene.click("undo-changes");
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.read("b.md"), "The task.\n");
+}
+
+/// Another order of the background work gives the same result.
+#[gpui_kit::test(iterations = 10)]
+fn a_replacement_that_ends_in_another_folder_has_no_undo(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &FILES);
+    let other = scene.path("other");
+    write(&other.join("d.md"), "The job.\n");
+    scene.prepare_replacement("job", "task");
+    scene.step(|window, cx| window.click("replace", cx));
+    scene.workspace(|workspace, _, cx| workspace.open_folder(other, cx));
+    assert_eq!(scene.read("b.md"), "The task.\n");
+    assert!(!scene.workspace(|workspace, _, _| workspace.can_undo_changes()));
+}

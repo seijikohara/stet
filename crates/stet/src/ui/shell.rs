@@ -201,12 +201,10 @@ impl Shell {
                 can_undo,
             } => {
                 let (title, explanation) = (title.clone(), explanation.clone());
-                let workspace = self.workspace.downgrade();
+                let shell = cx.weak_entity();
                 let undo = move |window: &mut Window, cx: &mut App| {
                     // The window can be closed.
-                    let _ = workspace.update(cx, |workspace, cx| {
-                        workspace.undo_changes(window, cx);
-                    });
+                    let _ = shell.update(cx, |shell, cx| shell.undo_file_changes(window, cx));
                 };
                 notices::report_changes(title, explanation, *can_undo, window, cx, undo);
             }

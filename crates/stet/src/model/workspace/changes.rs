@@ -75,13 +75,8 @@ impl Outcome {
         } else {
             String::new()
         };
-        let help = if self.remaining.is_empty() {
-            String::new()
-        } else {
-            format!(" {RESTORE_HELP}.")
-        };
         let text = format!("Stet did not change {count}. {reasons}{rest}");
-        Some(format!("{}{help}", text.trim_end()).into())
+        Some(text.trim_end().to_owned().into())
     }
 }
 
@@ -175,7 +170,10 @@ impl Workspace {
         if let Some(index) = self.index.clone() {
             operations.push(Operation::FindUncertain(index, query));
         }
-        self.change_files(operations, outcome, cx, move |this, outcome, cx| {
+        let finish = move |this: &mut Self,
+                           outcome: Outcome,
+                           is_same_folder: bool,
+                           cx: &mut Context<Self>| {
             let count = outcome.changes.iter().map(|change| counts[&change.path]);
             let title = if outcome.changes.is_empty() {
                 "Stet replaced nothing".to_owned()
@@ -187,13 +185,14 @@ impl Workspace {
                 )
             };
             let explanation = outcome.explanation();
-            let can_undo = !outcome.changes.is_empty();
+            let can_undo = is_same_folder && !outcome.changes.is_empty();
             // A replacement without a change keeps the changes before it.
             if can_undo {
                 this.last_change = Some(LastChange::Files(outcome.changes));
             }
             this.report(title, explanation, can_undo, cx);
-        });
+        };
+        self.change_files(operations, outcome, cx, finish);
     }
 
     /// Takes back the last rename, or the last replacement in the folder.
@@ -235,20 +234,23 @@ impl Workspace {
                 }
             }
         }
-        self.change_files(operations, outcome, cx, |this, outcome, cx| {
-            let title = if outcome.changes.is_empty() {
-                "Stet restored nothing".to_owned()
-            } else {
-                let count = format::count(outcome.changes.len(), "document");
-                format!("Restored {count}")
+        let finish =
+            |this: &mut Self, outcome: Outcome, is_same_folder: bool, cx: &mut Context<Self>| {
+                let title = if outcome.changes.is_empty() {
+                    "Stet restored nothing".to_owned()
+                } else {
+                    let count = format::count(outcome.changes.len(), "document");
+                    format!("Restored {count}")
+                };
+                let mut explanation = outcome.explanation();
+                // The user can start another command before the end of the undo.
+                if is_same_folder && this.last_change.is_none() && !outcome.remaining.is_empty() {
+                    explanation = explanation.map(|text| format!("{text} {RESTORE_HELP}.").into());
+                    this.last_change = Some(LastChange::Files(outcome.remaining));
+                }
+                this.report(title, explanation, false, cx);
             };
-            let explanation = outcome.explanation();
-            // The user can start another command before the end of the undo.
-            if this.last_change.is_none() && !outcome.remaining.is_empty() {
-                this.last_change = Some(LastChange::Files(outcome.remaining));
-            }
-            this.report(title, explanation, false, cx);
-        });
+        self.change_files(operations, outcome, cx, finish);
     }
 
     /// Returns the open document of a file if the disk does not have its complete text.
@@ -257,14 +259,15 @@ impl Workspace {
         tab.read(cx).is_unsaved(cx).then(|| tab.clone())
     }
 
-    /// Changes files in the background, and then calls `finish`. The open documents do not
-    /// write their files at the same time.
+    /// Changes files in the background, and then calls `finish`. Its third argument tells
+    /// whether the same folder is still open. The open documents do not write their files at
+    /// the same time.
     fn change_files(
         &self,
         operations: Vec<Operation>,
         mut outcome: Outcome,
         cx: &mut Context<Self>,
-        finish: impl FnOnce(&mut Self, Outcome, &mut Context<Self>) + 'static,
+        finish: impl FnOnce(&mut Self, Outcome, bool, &mut Context<Self>) + 'static,
     ) {
         let paths = operations.iter().filter_map(Operation::path);
         let paths: Vec<_> = paths.map(Path::to_owned).collect();
@@ -273,6 +276,7 @@ impl Workspace {
         for tab in &held {
             tab.update(cx, Tab::hold);
         }
+        let root = self.root().map(Path::to_owned);
         let changing = cx.background_spawn(async move {
             for operation in operations {
                 operation.run(&mut outcome);
@@ -287,7 +291,8 @@ impl Workspace {
                     tab.update(cx, Tab::release);
                 }
                 this.files_changed(paths, cx);
-                finish(this, outcome, cx);
+                let is_same_folder = this.root() == root.as_deref();
+                finish(this, outcome, is_same_folder, cx);
             });
         })
         .detach();
