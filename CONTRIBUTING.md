@@ -61,7 +61,7 @@ These modules contain the most important decisions:
 | `stet_core/src/document/conflict.rs` | Moves the open conflicts with each change of the text |
 | `stet_core/src/markdown` | Divides the text into blocks, and updates only the changed blocks |
 | `stet_core/src/editing` | Changes formats, lists, and tables with the smallest edit |
-| `stet_core/src/library` | Reads a folder, resolves links, finds broken links, and plans a rename |
+| `stet_core/src/library` | Reads a folder, resolves links, finds broken links, and plans a rename or a replacement |
 | `stet_core/src/export` | Writes HTML and plain text |
 | `stet_review/src/rule.rs` | Lists the rules with their titles |
 | `stet_review/src/english.rs`, `passive.rs` | The rules for English sentences |
@@ -71,6 +71,7 @@ These modules contain the most important decisions:
 | `stet_editor/src/flow.rs` | Keeps the positions of the blocks, and draws only the visible ones |
 | `stet/src/model/tab.rs` | Saves a document, and reacts to changes by other apps |
 | `stet/src/model/saving.rs` | Saves the documents before a command closes, moves, or deletes them |
+| `stet/src/model/workspace/changes.rs` | Changes many files, and restores them in one step |
 | `stet/src/model/session.rs` | Finds the documents for the next start, and skips them after a crash |
 | `stet/src/quit.rs` | Answers macOS before the app quits |
 | `stet/src/model/analysis.rs` | Connects the Markdown blocks with the review |

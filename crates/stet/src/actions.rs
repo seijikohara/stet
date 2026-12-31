@@ -67,6 +67,8 @@ actions!(
         Find,
         /// Searches in the document, and replaces the results.
         FindAndReplace,
+        /// Restores the files that the last command changed.
+        UndoFileChanges,
         /// Shows the next result of the search.
         FindNext,
         /// Shows the previous result of the search.
@@ -274,6 +276,8 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Find Next", FindNext),
                 MenuItem::action("Find Previous", FindPrevious),
                 MenuItem::action("Search in Folder", ShowSearch),
+                MenuItem::separator(),
+                MenuItem::action("Undo Changes of Files", UndoFileChanges),
             ],
         ),
         menu("Format", format_items()),

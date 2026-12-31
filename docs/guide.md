@@ -157,7 +157,7 @@ If you search with a regular expression, the new text can use its groups:
 
 For example, search for `(\d+)/(\d+)`, and replace it with `$2/$1`. Stet then changes `12/2026` to `2026/12`.
 
-Stet cannot replace the results of a search in the folder.
+To change all documents of the folder, [replace text in the folder](#replace-text-in-the-folder).
 
 ## Work with a folder
 
@@ -186,7 +186,22 @@ Control-click a file or a folder to use these commands:
 1. Press <kbd>⇧⌘F</kbd>, and type the text.
 2. Click a result to open the document at this line.
 
-Stet lists the first 1,000 lines, and it cannot replace the results. It searches the saved files, so it does not find unsaved changes.
+Stet lists the first 1,000 lines. It searches the saved files, so it does not find unsaved changes.
+
+### Replace text in the folder
+
+1. [Search the folder](#search-the-folder), and click **Replace…** above the results.
+2. Type the new text. The dialog lists each document with its lines after the change.
+3. To keep the text of a document, clear its checkbox.
+4. Click **Replace**, or press <kbd>Return</kbd> in the field.
+
+- **Undo:** To restore all files, click **Undo** in the message, or select **Edit** > **Undo Changes of Files**.
+- **Limit of the undo:** Stet can restore only the last replacement in the folder, until Stet quits.
+- **All matches:** Stet replaces all matches in the selected documents, also after the first 1,000 lines.
+- **Later changes:** If a file changed after the search, Stet keeps the file and names it in the message. The undo follows the same rule.
+- **Unsaved changes:** In an open document with unsaved changes, Stet changes only the text in the editor. The next save writes the file.
+- **Empty field:** If the field is empty, click **Replace** to remove the matches. <kbd>Return</kbd> then has no effect.
+- **Regular expressions:** The new text can use [groups](#replace-text-in-the-document).
 
 ### Write links between documents
 

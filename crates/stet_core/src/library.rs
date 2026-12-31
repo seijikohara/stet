@@ -13,6 +13,8 @@
 //!    [`Index::broken_links_in`].
 //! 6. Before the user renames a file, call [`Index::rename`], show the edits, and call
 //!    [`Rename::apply`]. Save the open documents first.
+//! 7. Before the user replaces text in all files, call [`Index::replace`], show the lines,
+//!    and call [`FileReplacement::apply`]. The [`FileChange`] can undo the change.
 //!
 //! All paths are absolute. [`Index::root`] has no symbolic links, so its paths can
 //! differ from the path that the user chose.
@@ -44,6 +46,7 @@
 //! ```
 
 mod broken;
+mod change;
 mod destination;
 mod excerpt;
 mod finder;
@@ -51,6 +54,7 @@ mod front_matter;
 mod index;
 mod page;
 mod rename;
+mod replace;
 mod resolve;
 mod scan;
 mod search;
@@ -64,11 +68,13 @@ use std::{
 
 pub use self::{
     broken::{BrokenLink, BrokenReason},
+    change::FileChange,
     excerpt::Excerpt,
     finder::FoundFile,
     index::{Backlink, File, FileKind, Index, Problem, TagCount},
     page::{Heading, Page, PageLink, Tag, headings},
     rename::{FileEdit, Rename, RenameFailure},
+    replace::FileReplacement,
     resolve::Destination,
     search::{FileMatches, Pattern, SearchQuery, SearchResults},
 };

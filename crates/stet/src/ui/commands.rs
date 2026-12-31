@@ -17,6 +17,7 @@ use crate::{
         OpenFolder, PreviousFinding, Refresh, Rename, ResetTextSize, Save, SaveAs, ShowFiles,
         ShowFindings, ShowInFinder, ShowLinks, ShowOutline, ShowProblems, ShowSearch, ShowSettings,
         SmallerText, SwitchFolder, ToggleFocusMode, TogglePanel, ToggleReview, ToggleSidebar,
+        UndoFileChanges,
     },
     assets::IconName,
     format,
@@ -191,6 +192,7 @@ fn commands(has_document: bool) -> Vec<Entry> {
         ]);
     }
     entries.extend([
+        Entry::action(FILE, Icon::Undo2, "Undo changes of files", UndoFileChanges),
         Entry::action(VIEW, Icon::FileText, "Files", ShowFiles),
         Entry::action(VIEW, Icon::FolderSearch, "Search in folder", ShowSearch),
         Entry::action(VIEW, Icon::CircleAlert, "Problems", ShowProblems),

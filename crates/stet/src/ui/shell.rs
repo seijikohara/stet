@@ -29,8 +29,8 @@ use crate::{
         LargerText, Minimize, NewDocument, NextTab, OpenFile, OpenFolder, PreviousTab, Quit,
         Refresh, Rename, ResetTextSize, Save, SaveAs, ShowCommands, ShowFiles, ShowFindings,
         ShowInFinder, ShowLinks, ShowOutline, ShowProblems, ShowSearch, ShowSettings, SmallerText,
-        SwitchFolder, ToggleFocusMode, TogglePanel, ToggleReview, ToggleSidebar, WINDOW_CONTEXT,
-        Zoom,
+        SwitchFolder, ToggleFocusMode, TogglePanel, ToggleReview, ToggleSidebar, UndoFileChanges,
+        WINDOW_CONTEXT, Zoom,
     },
     environment::Environment,
     model::{
@@ -176,6 +176,18 @@ impl Shell {
                         workspace.open_skipped_session(window, cx);
                     });
                 });
+            }
+            WorkspaceEvent::FilesChanged { title, explanation } => {
+                let (title, explanation) = (title.clone(), explanation.clone());
+                let can_undo = self.workspace.read(cx).can_undo_changes();
+                let workspace = self.workspace.downgrade();
+                let undo = move |window: &mut Window, cx: &mut App| {
+                    // The window can be closed.
+                    let _ = workspace.update(cx, |workspace, cx| {
+                        workspace.undo_changes(window, cx);
+                    });
+                };
+                notices::report_changes(title, explanation, can_undo, window, cx, undo);
             }
             WorkspaceEvent::Failed { title, message } => {
                 notices::show_error(title.clone(), message, window, cx);
@@ -604,6 +616,15 @@ impl Shell {
         }
     }
 
+    fn undo_file_changes(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.read(cx).can_undo_changes() {
+            self.workspace
+                .update(cx, |workspace, cx| workspace.undo_changes(window, cx));
+        } else {
+            notices::inform("No changes of files to undo", window, cx);
+        }
+    }
+
     /// Adds the commands that work without a document.
     fn add_app_commands<E: gpui_kit::InteractiveElement>(element: E, cx: &mut Context<Self>) -> E {
         element
@@ -634,6 +655,9 @@ impl Shell {
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.workspace
                     .update(cx, |workspace, cx| workspace.refresh(cx));
+            }))
+            .on_action(cx.listener(|this, _: &UndoFileChanges, window, cx| {
+                this.undo_file_changes(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
                 this.show_sidebar(SidebarPage::Files, window, cx);

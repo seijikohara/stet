@@ -618,6 +618,11 @@ impl Tab {
             selection: Selection::caret(range.start + text.len()),
             replacements: vec![Replacement::new(range, text)],
         };
+        self.apply(edit, window, cx);
+    }
+
+    /// Changes the document in one step.
+    pub fn apply(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
             editor.edit(Command::Apply(edit), window, cx);
         });

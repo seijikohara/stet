@@ -6,7 +6,9 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, HighlightStyle, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
     component::{
-        ActiveTheme as _, Sizable as _, StyledExt as _, h_flex,
+        ActiveTheme as _, Sizable as _, StyledExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
         input::{Input, InputEvent, InputState},
         v_flex,
     },
@@ -23,6 +25,7 @@ use crate::{
     model::{Workspace, WorkspaceEvent, workspace::Target},
     theme::BODY,
     ui::{
+        dialogs,
         elements::{Placeholder, caption, emphasized, focus_field, quiet_icon},
         find,
         list::{self, ListState, Rows},
@@ -300,10 +303,23 @@ impl Render for Search {
                             .aria_label("Search the folder")
                             .suffix(options),
                     )
-                    .children(
-                        self.status()
-                            .map(|status| caption(status, cx).px_2().py_0p5()),
-                    ),
+                    .children(self.status().map(|status| {
+                        let has_results = !self.rows.is_empty();
+                        h_flex()
+                            .justify_between()
+                            .child(caption(status, cx).px_2().py_0p5())
+                            .children(has_results.then(|| {
+                                let replace = cx.listener(|this, _, window, cx| {
+                                    let query = this.query.clone();
+                                    dialogs::replace::open(&this.workspace, query, window, cx);
+                                });
+                                Button::new("replace-in-folder")
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Replace…")
+                                    .on_click(replace)
+                            }))
+                    })),
             )
             .child(match content {
                 Some(placeholder) => placeholder.render(cx).into_any_element(),

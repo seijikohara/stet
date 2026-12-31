@@ -2,6 +2,7 @@
 
 pub mod close;
 pub mod rename;
+pub mod replace;
 pub mod settings;
 
 use std::rc::Rc;

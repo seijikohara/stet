@@ -5,6 +5,7 @@ mod files;
 mod links;
 mod quit;
 mod replace;
+mod replace_in_folder;
 mod restore;
 mod saving;
 mod spelling;

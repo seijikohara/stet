@@ -148,6 +148,13 @@ const OTHER: &[(&str, Act)] = &[
         scene.press("cmd-2")?;
         scene.write("schedule")
     }),
+    ("other-replace-in-folder", |scene| {
+        scene.open("docs/start.md", "Tidewater runs")?;
+        scene.press("cmd-2")?;
+        scene.write("job")?;
+        scene.click("replace-in-folder")?;
+        scene.write("task")
+    }),
     ("other-find", |scene| {
         scene.open("docs/start.md", "Tidewater runs")?;
         scene.press("cmd-f")?;

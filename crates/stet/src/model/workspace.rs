@@ -1,5 +1,7 @@
 //! The open folder and the open documents.
 
+mod changes;
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -14,7 +16,9 @@ use stet_core::{
     Control, Error,
     document::Contents,
     export,
-    library::{BrokenLink, Destination, FileKind, Index, Library, Rename, RenameFailure},
+    library::{
+        BrokenLink, Destination, FileChange, FileKind, Index, Library, Rename, RenameFailure,
+    },
     markdown::Link,
 };
 use stet_macos::FolderWatcher;
@@ -68,6 +72,12 @@ pub enum WorkspaceEvent {
     /// The app did not open the documents of the last session, because they ended the last
     /// start.
     RestoreSkipped,
+    /// A command changed files of the folder, or the user took the changes back.
+    FilesChanged {
+        title: SharedString,
+        /// The reasons for the files that the app did not change.
+        explanation: Option<SharedString>,
+    },
     /// The app cannot do what the user asked for.
     Failed {
         title: SharedString,
@@ -92,6 +102,8 @@ pub struct Workspace {
     watcher: Option<FolderWatcher>,
     /// The changed files that the app did not read yet.
     changed: Vec<PathBuf>,
+    /// The changes of the last command that changed many files.
+    last_changes: Vec<FileChange>,
     refresh: Task<()>,
     /// Reads the changed files if the changes have no pause.
     latest_refresh: Task<()>,
@@ -144,6 +156,7 @@ impl Workspace {
             control: Control::default(),
             watcher,
             changed: Vec::new(),
+            last_changes: Vec::new(),
             refresh: Task::ready(()),
             latest_refresh: Task::ready(()),
             is_restoring: false,
