@@ -183,6 +183,12 @@ impl Hint {
             Self::None | Self::Known(_) => None,
         }
     }
+
+    /// Returns the encoding if it is Japanese, also if the bytes changed after it.
+    fn japanese(self) -> Option<Encoding> {
+        let encoding = self.known().or(self.earlier());
+        encoding.filter(|encoding| encoding.is_japanese())
+    }
 }
 
 /// Finds the encoding of a file, and returns its text.
@@ -194,6 +200,9 @@ impl Hint {
 /// [`Hint::Earlier`] does not decide. The hint adds a question about a short text that is
 /// valid in UTF-8 and in the earlier encoding, because the file can still have the earlier
 /// one.
+///
+/// A file with only ASCII characters keeps the Japanese encoding of both hints. Another
+/// application can empty the file before it writes the next text in the same encoding.
 pub(super) fn decode(bytes: Vec<u8>, hint: Hint) -> Result<Decoded, Error> {
     let marked = |encoding: Encoding| {
         let text = encoding.decode(&bytes[encoding.mark().len()..]);
@@ -228,10 +237,9 @@ pub(super) fn decode(bytes: Vec<u8>, hint: Hint) -> Result<Decoded, Error> {
 /// Finds the encoding of a file without a mark that is valid in UTF-8.
 fn utf_8(text: String, hint: Hint) -> Result<Decoded, Error> {
     let known = hint.known();
-    let japanese = known.filter(|known| known.is_japanese());
     if text.is_ascii() {
         // The bytes of these characters are the same in all three encodings.
-        let encoding = japanese.unwrap_or_default();
+        let encoding = hint.japanese().unwrap_or_default();
         return Ok(Decoded { text, encoding });
     }
     // A file in one of the other encodings starts with a mark.
@@ -503,8 +511,22 @@ mod tests {
 
     #[test]
     fn the_known_encoding_stays_without_japanese_text() {
-        let decoded = decode(b"abc".to_vec(), Hint::Known(Encoding::EucJp)).unwrap();
-        assert_eq!(decoded.encoding, Encoding::EucJp);
+        for text in ["", "abc"] {
+            for encoding in JAPANESE {
+                for hint in [Hint::Known(encoding), Hint::Earlier(encoding)] {
+                    let decoded = decode(text.into(), hint).unwrap();
+                    assert_eq!((decoded.text.as_str(), decoded.encoding), (text, encoding));
+                }
+            }
+            for hint in [
+                Hint::None,
+                Hint::Known(Encoding::Utf16Le),
+                Hint::Earlier(Encoding::Utf8WithMark),
+            ] {
+                let decoded = decode(text.into(), hint).unwrap();
+                assert_eq!(decoded.encoding, Encoding::Utf8, "{hint:?}");
+            }
+        }
         // Another application converted the file.
         let decoded = decode("日本".into(), Hint::Known(Encoding::EucJp)).unwrap();
         assert_eq!(decoded.encoding, Encoding::Utf8);
@@ -541,7 +563,7 @@ mod tests {
     fn a_conversion_to_utf_8_needs_no_question() {
         // Japanese text in UTF-8 has three bytes for each character. The bytes of `À` are
         // not valid in EUC-JP.
-        for text in ["日本 ¾", "abc", "À"] {
+        for text in ["日本 ¾", "À"] {
             let decoded = decode(text.into(), Hint::Earlier(Encoding::EucJp)).unwrap();
             assert_eq!(
                 (decoded.text.as_str(), decoded.encoding),

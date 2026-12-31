@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     Control, Error,
-    document::{Contents, Encoding, Hint, KnownEncoding, read_bytes},
+    document::{Contents, Encoding, Fingerprint, Hint, KnownEncoding, read_bytes},
     markdown::Markdown,
     parallel,
 };
@@ -69,8 +69,8 @@ pub struct File {
     pub page: Option<Arc<Page>>,
     /// The encoding of the page.
     pub encoding: Encoding,
-    /// The entry of [`Encodings`] that decided the encoding. The value is `None` when the
-    /// bytes of the file decide the same encoding on their own.
+    /// The encoding for the bytes of the page if an entry of [`Encodings`] decided it. The
+    /// value is `None` when the bytes decide the same encoding on their own.
     pub(super) known: Option<KnownEncoding>,
     stamp: Stamp,
 }
@@ -547,7 +547,8 @@ impl Index {
     }
 }
 
-/// Reads a file. The second result is `known` if the function needed it for the encoding.
+/// Reads a file. The second result is the encoding for the bytes of the file if the function
+/// needed `known` to find it.
 fn read(
     path: &Path,
     known: Option<&KnownEncoding>,
@@ -556,14 +557,21 @@ fn read(
     let Some(known) = known else {
         return Ok((Contents::decode(bytes, Hint::None)?, None));
     };
-    let found = Contents::decode(bytes.clone(), Hint::Earlier(known.encoding));
-    let is_same = |contents: &Contents| contents.format.encoding == known.encoding;
-    // The fingerprint of a long file needs some time.
-    if found.as_ref().is_ok_and(is_same) || !known.is_for(&bytes) {
-        return Ok((found?, None));
-    }
-    let contents = Contents::decode(bytes, Hint::Known(known.encoding))?;
-    Ok((contents, Some(known.clone())))
+    let alone = Contents::decode(bytes.clone(), Hint::None);
+    let alone = alone.map(|contents| (contents.format.encoding, contents));
+    let fingerprint = match alone {
+        // The fingerprint of a long file needs some time.
+        Ok((encoding, contents)) if encoding == known.encoding => return Ok((contents, None)),
+        _ => Fingerprint::of(&bytes),
+    };
+    let contents = Contents::decode(bytes, known.hint(&fingerprint))?;
+    let encoding = contents.format.encoding;
+    let is_same = alone.is_ok_and(|(alone, _)| alone == encoding);
+    let known = (!is_same).then_some(KnownEncoding {
+        encoding,
+        fingerprint,
+    });
+    Ok((contents, known))
 }
 
 fn tag_key(name: &str) -> String {

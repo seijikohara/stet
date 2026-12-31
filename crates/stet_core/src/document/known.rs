@@ -68,7 +68,7 @@ impl KnownEncoding {
     }
 
     /// Returns the information about the encoding of a file with this fingerprint.
-    pub(super) fn hint(&self, fingerprint: &Fingerprint) -> Hint {
+    pub(crate) fn hint(&self, fingerprint: &Fingerprint) -> Hint {
         if self.fingerprint == *fingerprint {
             Hint::Known(self.encoding)
         } else {

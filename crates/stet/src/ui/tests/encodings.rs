@@ -11,7 +11,9 @@ pub(super) const HALF_WIDTH: &str = "job ｶﾀｶﾅ､ｶﾀｶﾅ｡\n";
 /// The bytes in UTF-8 are also valid in Shift_JIS.
 pub(super) const ROMANIAN: &str = "job: roșii [b](b.md)\n";
 /// `他 job` in EUC-JP, which is `¾ job` in UTF-8.
-const JOB: &[u8] = b"\xC2\xBE job\r\n";
+pub(super) const JOB: &[u8] = b"\xC2\xBE job\r\n";
+/// `他 job x` in EUC-JP, which is `¾ job x` in UTF-8.
+const CHANGED_JOB: &[u8] = b"\xC2\xBE job x\n";
 /// `他 作業` in EUC-JP. The bytes are not valid in UTF-8.
 const TASK: &[u8] = b"\xC2\xBE \xBA\xEE\xB6\xC8\r\n";
 /// The place of UTF-8 in the question about the encoding of the text.
@@ -29,7 +31,7 @@ pub(super) fn encoded(text: &str, encoding: Encoding) -> Vec<u8> {
 
 impl Scene<'_> {
     /// Opens a file with these bytes.
-    fn open_bytes(&mut self, name: &str, bytes: &[u8]) {
+    pub(super) fn open_bytes(&mut self, name: &str, bytes: &[u8]) {
         let path = self.path(name);
         fs::write(&path, bytes).unwrap();
         self.workspace(|workspace, window, cx| {
@@ -61,7 +63,7 @@ impl Scene<'_> {
     }
 
     /// Returns the names of the files that the folder does not contain.
-    fn problems(&mut self) -> Vec<String> {
+    pub(super) fn problems(&mut self) -> Vec<String> {
         self.workspace(|workspace, _, _| {
             let problems = workspace.index().unwrap().problems().iter();
             problems
@@ -588,16 +590,17 @@ fn a_file_that_becomes_utf_8_after_the_selection_changes_in_utf_8(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn a_file_without_japanese_text_gets_utf_8_after_a_change(cx: &mut TestAppContext) {
+fn a_file_without_japanese_text_keeps_its_encoding_after_a_change(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("z.md", "")]);
     for (name, text) in [("a.md", ""), ("b.md", "job\n")] {
         scene.open_bytes(name, SHORT_TEXTS[0].0);
         scene.click(("encoding", 1_usize));
         scene.dispatch(actions::CloseTab);
         scene.open_bytes(name, text.as_bytes());
-        assert_eq!(scene.encoding(), Encoding::Utf8, "{text}");
+        assert_eq!(scene.encoding(), Encoding::EucJp, "{text}");
         scene.input("作業 ");
-        assert_eq!(scene.read(name), format!("作業 {text}"));
+        let expected = [b"\xBA\xEE\xB6\xC8 ", text.as_bytes()].concat();
+        assert_eq!(scene.bytes(name), expected);
         scene.dispatch(actions::CloseTab);
     }
 }
@@ -695,4 +698,43 @@ fn a_selection_of_an_older_version_has_no_effect(cx: &mut TestAppContext) {
     scene.click(("encoding", ROMANIAN_CHOICE));
     scene.dispatch(actions::CloseTab);
     assert!(scene.problems().is_empty());
+}
+#[gpui_kit::test]
+fn an_open_document_keeps_its_encoding_while_its_file_has_no_japanese_text(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::new(cx, &[("z.md", "job\n")]);
+    for (name, text) in [("a.md", ""), ("b.md", "job\n")] {
+        fs::write(scene.path(name), JOB).unwrap();
+        scene.open_as(name, Encoding::EucJp);
+        // Another app removes the text before it writes the new one.
+        write(&scene.path(name), text);
+        scene.press("cmd-r");
+        assert_eq!(scene.text(), text);
+        assert_eq!(scene.encoding(), Encoding::EucJp, "{text}");
+        fs::write(scene.path(name), CHANGED_JOB).unwrap();
+        scene.press("cmd-r");
+        let state = scene.tab(|tab, _| tab.state().clone());
+        assert!(matches!(state, SaveState::Unreadable(_)), "{state:?}");
+        scene.click("save-again");
+        scene.click(("encoding", 0_usize));
+        assert_eq!(scene.text(), "他 job x\n");
+        scene.press("cmd-up");
+        scene.input("作業");
+        let expected = [b"\xBA\xEE\xB6\xC8", CHANGED_JOB].concat();
+        assert_eq!(scene.bytes(name), expected);
+    }
+}
+
+#[gpui_kit::test]
+fn a_replacement_uses_the_encoding_of_a_file_that_lost_its_japanese_text(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    fs::write(scene.path("a.md"), JOB).unwrap();
+    scene.open_as("a.md", Encoding::EucJp);
+    scene.dispatch(actions::CloseTab);
+    write(&scene.path("a.md"), "job\n");
+    scene.press("cmd-r");
+    let replaced = scene.replace_and_undo("a.md", "作業");
+    assert_eq!(replaced, b"\xBA\xEE\xB6\xC8\n");
+    assert_eq!(scene.read("a.md"), "job\n");
 }

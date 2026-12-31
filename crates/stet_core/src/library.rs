@@ -428,6 +428,38 @@ mod tests {
     }
 
     #[test]
+    fn a_file_without_japanese_text_keeps_its_encoding() {
+        // The bytes are `他 job` in EUC-JP, and `¾ job` in UTF-8.
+        const JOB: &str = "¾ job";
+        let folder = Folder::new(&[("a.md", JOB)]);
+        let library = folder.open_as("a.md", Encoding::EucJp);
+        let path = folder.path("a.md");
+        for text in ["", "job"] {
+            folder.write("a.md", text);
+            assert!(folder.update(&library, &["a.md"]));
+            let index = library.index();
+            assert_eq!(index.file(&path).unwrap().encoding, Encoding::EucJp);
+            // Another application continues in the same encoding.
+            folder.write("a.md", "¾ job x");
+            assert!(folder.update(&library, &["a.md"]));
+            assert_eq!(library.index().problems().len(), 1, "{text}");
+        }
+        folder.write("a.md", "job");
+        assert!(folder.update(&library, &["a.md"]));
+        let query = SearchQuery {
+            text: "job".into(),
+            ..SearchQuery::default()
+        };
+        let (unsaved, control) = (HashMap::new(), Control::default());
+        let files = library
+            .index()
+            .replace(&query, "作業", &unsaved, &control)
+            .unwrap();
+        files[0].apply().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"\xBA\xEE\xB6\xC8");
+    }
+
+    #[test]
     fn reports_a_missing_folder_and_a_cancellation() {
         let folder = Folder::new(&[("a/b.md", "")]);
         let control = Control::default();
