@@ -1,7 +1,7 @@
 //! The end of the app through macOS: the Dock, a logout, and a restart. AppKit ends the
 //! process immediately after the answer, so these tests run no task before they look.
 
-use super::{saving::while_read_only, *};
+use super::{files::change_mode, saving::while_read_only, *};
 use crate::quit::QuitQuestion;
 
 /// The number of attempts of the test scheduler before the time of the last save ends.
@@ -423,4 +423,56 @@ fn a_conflict_ends_the_wait_for_a_rename(cx: &mut TestAppContext) {
     assert!(scene.path("c.md").exists());
     scene.click("discard");
     assert!(!scene.is_open());
+}
+
+impl Scene<'_> {
+    /// Checks that the window shows the error of a rename that stopped after `a.md`, and
+    /// that the user can restore the files.
+    fn check_failed_rename(&mut self) {
+        self.act(|_, _| {});
+        assert!(self.is_open());
+        assert!(self.has_message());
+        assert_eq!(self.read("a.md"), "See [c](d.md).\n");
+        assert_eq!(self.read("b.md"), LINKED[1].1);
+        change_mode("-RN", &self.path(""));
+        assert!(self.workspace_now(Workspace::can_undo_changes));
+        self.dispatch(actions::UndoFileChanges);
+        for (name, text) in LINKED {
+            assert_eq!(self.read(name), text, "{name}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_failed_rename_stops_macos(cx: &mut TestAppContext) {
+    for steps in EARLY_STEPS {
+        for is_slow in [false, true] {
+            let mut scene = Scene::new(cx, &LINKED);
+            let question = scene.question();
+            change_mode("+a", &scene.path("b.md"));
+            scene.start_rename(steps);
+            if is_slow {
+                scene.set_ticks(0);
+            }
+            assert!(!question.can_quit());
+            scene.check_failed_rename();
+            // The message does not stop the next attempt.
+            scene.set_ticks(ENOUGH_TICKS);
+            assert!(question.can_quit());
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_failed_rename_keeps_the_window_open(cx: &mut TestAppContext) {
+    for steps in EARLY_STEPS {
+        let mut scene = Scene::new(cx, &LINKED);
+        change_mode("+a", &scene.path("b.md"));
+        scene.start_rename(steps);
+        scene.step(|window, cx| window.dispatch_action(Box::new(actions::Quit), cx));
+        scene.cx.run_until_parked();
+        scene.check_failed_rename();
+        scene.act_now(|window, cx| window.dispatch_action(Box::new(actions::Quit), cx));
+        assert!(!scene.is_open());
+    }
 }

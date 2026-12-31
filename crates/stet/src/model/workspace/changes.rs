@@ -42,8 +42,13 @@ pub(super) enum LastChange {
     Rename(Arc<Renamed>),
 }
 
-/// Shows the result of a command in the window.
-type Finish = Box<dyn FnOnce(&mut Workspace, &mut Context<Workspace>)>;
+/// Shows the result of a command in the window. The result is the value for [`Waiting`].
+type Finish = Box<dyn FnOnce(&mut Workspace, &mut Context<Workspace>) -> bool>;
+
+/// Informs a command that waits for the end of another one. The value is `false` if a
+/// rename failed. The user must see the error, and must be able to correct the links, before
+/// the app quits.
+pub(super) type Waiting = oneshot::Sender<bool>;
 
 /// A command that changes files in the background.
 pub(super) struct FileCommand {
@@ -53,7 +58,7 @@ pub(super) struct FileCommand {
     /// Changes the files.
     changing: Pin<Box<dyn Future<Output = Finish>>>,
     /// Informs the commands that wait for the end.
-    waiting: Vec<oneshot::Sender<()>>,
+    waiting: Vec<Waiting>,
 }
 
 /// A rename that waits until the disk has the text of the documents.
@@ -62,13 +67,12 @@ pub(super) struct PreparedMove {
     tabs: Vec<Entity<Tab>>,
     start: StartMove,
     /// Informs the commands that wait for the end.
-    waiting: Vec<oneshot::Sender<()>>,
+    waiting: Vec<Waiting>,
 }
 
 /// Starts to move a file. The second argument is whether the disk has the text of all
 /// documents. The third argument gets a message at the end of the command.
-type StartMove =
-    Box<dyn FnOnce(&mut Workspace, bool, Vec<oneshot::Sender<()>>, &mut Context<Workspace>)>;
+type StartMove = Box<dyn FnOnce(&mut Workspace, bool, Vec<Waiting>, &mut Context<Workspace>)>;
 
 /// The result of a command that changed many files.
 #[derive(Debug, Default)]
@@ -378,6 +382,7 @@ impl Workspace {
                 this.files_changed(paths, cx);
                 let is_same_folder = this.root() == root.as_deref();
                 finish(this, outcome, is_same_folder, cx);
+                true
             },
             Vec::new(),
             cx,
@@ -389,7 +394,7 @@ impl Workspace {
     pub(super) fn prepare_move(
         &mut self,
         tabs: Vec<Entity<Tab>>,
-        start: impl FnOnce(&mut Self, bool, Vec<oneshot::Sender<()>>, &mut Context<Self>) + 'static,
+        start: impl FnOnce(&mut Self, bool, Vec<Waiting>, &mut Context<Self>) + 'static,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -412,12 +417,12 @@ impl Workspace {
     }
 
     /// Runs `operation` in the background, and passes its result to `finish`. The app does
-    /// not quit during the operation. `waiting` informs the commands that wait for the end.
+    /// not quit during the operation. `waiting` gets the result of `finish`.
     pub(super) fn start_command<R: Send + 'static>(
         &mut self,
         operation: impl FnOnce(&Control) -> R + Send + 'static,
-        finish: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
-        waiting: Vec<oneshot::Sender<()>>,
+        finish: impl FnOnce(&mut Self, R, &mut Context<Self>) -> bool + 'static,
+        waiting: Vec<Waiting>,
         cx: &mut Context<Self>,
     ) {
         let control = Control::default();
@@ -459,17 +464,13 @@ impl Workspace {
         .detach();
     }
 
-    fn finish(
-        &mut self,
-        finish: Finish,
-        waiting: Vec<oneshot::Sender<()>>,
-        cx: &mut Context<Self>,
-    ) {
-        finish(self, cx);
+    fn finish(&mut self, finish: Finish, waiting: Vec<Waiting>, cx: &mut Context<Self>) -> bool {
+        let is_complete = finish(self, cx);
         for waiting in waiting {
             // The waiting command ends with its window.
-            let _ = waiting.send(());
+            let _ = waiting.send(is_complete);
         }
+        is_complete
     }
 
     /// Returns whether a replacement, a rename, or the undo of one of them changes files. A
@@ -480,8 +481,8 @@ impl Workspace {
 
     /// Stops the changes of files before their next file. Each result comes after the end
     /// of the current file. A rename continues to its end, because the links must follow
-    /// the new name.
-    pub fn stop_changes(&mut self) -> Vec<oneshot::Receiver<()>> {
+    /// the new name. The result is `false` if the rename failed.
+    pub fn stop_changes(&mut self) -> Vec<oneshot::Receiver<bool>> {
         let commands = self.commands.iter_mut().map(|command| {
             command.control.cancel();
             &mut command.waiting
@@ -499,8 +500,9 @@ impl Workspace {
 
     /// Stops the changes of files as [`Workspace::stop_changes`] does, and waits for their
     /// end until `deadline`. Only the end of the app needs the function, because macOS does not wait
-    /// for a task.
-    pub fn stop_changes_before(&mut self, deadline: Instant, cx: &mut Context<Self>) {
+    /// for a task. Returns `false` if a rename failed.
+    pub fn stop_changes_before(&mut self, deadline: Instant, cx: &mut Context<Self>) -> bool {
+        let mut is_complete = true;
         for prepared in std::mem::take(&mut self.prepared) {
             let mut tabs = prepared.tabs.iter();
             if tabs.all(|tab| tab.update(cx, |tab, cx| tab.saved_before(deadline, cx))) {
@@ -518,11 +520,12 @@ impl Workspace {
             let executor = cx.foreground_executor();
             let changing = command.changing.as_mut();
             match executor.block_with_timeout(limit, changing).ok() {
-                Some(finish) => self.finish(finish, command.waiting, cx),
+                Some(finish) => is_complete &= self.finish(finish, command.waiting, cx),
                 // The task of `start_command` finishes the command later.
                 None => self.commands.push(command),
             }
         }
+        is_complete
     }
 
     /// Reports the end of a command. The message offers the undo if `can_undo` is true.

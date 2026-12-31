@@ -576,7 +576,8 @@ impl Shell {
     /// Returns whether macOS can end the app now. The app writes the documents before the
     /// function returns, so a logout does not stop because of a save. Only a save that
     /// needs more than two seconds stops the logout. A replacement in the folder stops
-    /// after its current file, and a rename continues to its end.
+    /// after its current file, and a rename continues to its end. A failed rename also stops
+    /// the logout.
     ///
     /// If the function returns `false`, the window shows a question or a problem, or it
     /// closes after the last save.
@@ -584,13 +585,13 @@ impl Shell {
         // All files share the limit. A document cannot save its text while a command changes
         // its file.
         let deadline = cx.background_executor().now() + LAST_SAVE_LIMIT;
-        self.workspace.update(cx, |workspace, cx| {
-            workspace.stop_changes_before(deadline, cx);
+        let is_complete = self.workspace.update(cx, |workspace, cx| {
+            workspace.stop_changes_before(deadline, cx)
         });
         for tab in self.tabs(cx) {
             tab.update(cx, |tab, cx| tab.save_now(deadline, cx));
         }
-        let can_quit = self.can_close(window, cx);
+        let can_quit = is_complete && self.can_close(window, cx);
         if !can_quit {
             // The user can be in another app.
             cx.activate(true);
@@ -634,7 +635,8 @@ impl Shell {
     }
 
     /// Stops the changes of files, writes all documents without the `discarded` ones, and
-    /// then closes the window. Returns whether the window can close now.
+    /// then closes the window. Returns whether the window can close now. The window stays
+    /// open after a failed rename, and shows the error.
     fn save_all_and_close(
         &mut self,
         discarded: Vec<Entity<Tab>>,
@@ -647,13 +649,14 @@ impl Shell {
         if !changes.is_empty() {
             self.is_closing = true;
             cx.spawn_in(window, async move |this, cx| {
+                let mut is_complete = true;
                 for change in changes {
                     // The window can be closed.
-                    let _ = change.await;
+                    is_complete &= change.await.unwrap_or(true);
                 }
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.is_closing = false;
-                    if this.save_all_and_close(discarded, window, cx) {
+                    if is_complete && this.save_all_and_close(discarded, window, cx) {
                         window.remove_window();
                     }
                 });

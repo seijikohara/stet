@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use futures_channel::{mpsc, oneshot};
+use futures_channel::mpsc;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window,
 };
@@ -25,7 +25,7 @@ use stet_core::{
 use stet_macos::FolderWatcher;
 
 pub use self::changes::explain_uncertain;
-use self::changes::{FileCommand, LastChange, PreparedMove};
+use self::changes::{FileCommand, LastChange, PreparedMove, Waiting};
 use super::{
     after_save,
     kept::Kept,
@@ -904,14 +904,15 @@ impl Workspace {
         let saving = tabs.clone();
         let start = move |this: &mut Self,
                           is_saved,
-                          waiting: Vec<oneshot::Sender<()>>,
+                          waiting: Vec<Waiting>,
                           cx: &mut Context<Self>| {
             if !is_saved {
                 let title = format!("Stet cannot rename {}", format::name(&from));
                 Self::explain_problem(title, &tabs, cx);
                 for waiting in waiting {
-                    // The waiting command ends with its window.
-                    let _ = waiting.send(());
+                    // No file changed, and the end of the app also needs the save. The waiting
+                    // command ends with its window.
+                    let _ = waiting.send(true);
                 }
                 return;
             }
@@ -963,6 +964,7 @@ impl Workspace {
                     this.files_changed(changed, cx);
                     let can_undo = is_same_folder && !is_undo;
                     let (old, new) = (format::name(&from), format::name(&to));
+                    let is_complete = error.is_none();
                     match error {
                         Some(error) => this.fail(format!("Stet cannot rename {old}"), &error, cx),
                         None if is_undo => {
@@ -973,6 +975,7 @@ impl Workspace {
                             this.report(title, explanation, can_undo, cx);
                         }
                     }
+                    is_complete
                 },
                 waiting,
                 cx,
