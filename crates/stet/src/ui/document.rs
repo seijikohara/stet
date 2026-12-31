@@ -2,9 +2,9 @@
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, Focusable as _,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render,
-    Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window, canvas,
+    InteractiveElement, IntoElement, MouseButton, ParentElement as _, Pixels, Render, Role,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    Window, canvas,
     component::{
         self, ActiveTheme as _, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -265,7 +265,8 @@ impl DocumentPane {
         };
         let close = icon_button(("close-tab", index), IconName::X, format!("Close {name}"))
             .xsmall()
-            // The tabs are one stop of the Tab key. The Delete keys close the tab instead.
+            // The tabs are one stop of the Tab key. The CloseTab command closes the open
+            // document with the keyboard. VoiceOver finds the button as a part of the tab.
             .tab_stop(false)
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(CloseTabRequest(index))));
         let end = h_flex()
@@ -292,17 +293,6 @@ impl DocumentPane {
             .suffix(end)
             .on_aux_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                 if event.is_middle_click() {
-                    cx.emit(CloseTabRequest(index));
-                }
-            }))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                let keystroke = &event.keystroke;
-                if !keystroke.modifiers.modified()
-                    && matches!(keystroke.key.as_str(), "backspace" | "delete")
-                {
-                    cx.stop_propagation();
-                    // The closed tab cannot keep the keyboard.
-                    this.focus_editor(window, cx);
                     cx.emit(CloseTabRequest(index));
                 }
             }))

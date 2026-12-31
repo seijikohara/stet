@@ -727,7 +727,6 @@ To search the commands, press <kbd>⌘K</kbd>.
 | Move to the next or the previous tab or page | <kbd>→</kbd>, <kbd>←</kbd> |
 | Move to the first or the last tab or page | <kbd>Home</kbd>, <kbd>End</kbd> |
 | Show the document of the tab, or show the page | <kbd>Return</kbd> or <kbd>Space</kbd> |
-| Close the document of the tab | <kbd>⌫</kbd> or <kbd>⌦</kbd> |
 | Select the next or the previous filter of the findings | <kbd>→</kbd>, <kbd>←</kbd> |
 | Select the next or the previous row | <kbd>↓</kbd>, <kbd>↑</kbd> |
 | Open or close a folder | <kbd>→</kbd>, <kbd>←</kbd> |

@@ -22,7 +22,8 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, Window,
+    AnyWindowHandle, App, AppContext as _, Entity, EntityInputHandler as _, Focusable as _,
+    KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput, TestAppContext, Window,
     base::Root,
     component::{WindowExt as _, input},
     test::{TestQueryExt as _, TestWindowExt as _},
@@ -42,6 +43,8 @@ use crate::{
 
 /// Ends every pause of the app.
 const PAUSE: Duration = Duration::from_secs(2);
+/// The number of repeats that macOS sends while the user holds a key down.
+const REPEATS: usize = 4;
 
 /// The window with a folder of documents.
 struct Scene<'a> {
@@ -114,6 +117,41 @@ impl<'a> Scene<'a> {
         for key in keys.split_whitespace() {
             self.act(|window, cx| window.press(key, cx));
         }
+    }
+
+    /// Holds a key down for some repeats, and releases it.
+    fn hold(&mut self, key: &'static str) {
+        self.key_down(key, false);
+        for _ in 0..REPEATS {
+            self.key_down(key, true);
+        }
+        let keystroke = Keystroke::parse(key).unwrap();
+        self.act(|window, cx| {
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+        });
+    }
+
+    /// Sends one press or one repeat of a key. As in macOS, the document gets the text of a
+    /// key that no element used.
+    fn key_down(&mut self, key: &'static str, is_held: bool) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        let event = KeyDownEvent {
+            keystroke,
+            is_held,
+            prefer_character_input: false,
+        };
+        let shell = self.shell.clone();
+        self.act(|window, cx| {
+            let result = window.dispatch_event(PlatformInput::KeyDown(event), cx);
+            let tab = shell.read(cx).workspace().read(cx).active().cloned();
+            let editor = tab.map(|tab| tab.read(cx).editor().clone());
+            let editor = editor.filter(|editor| editor.focus_handle(cx).is_focused(window));
+            if let Some(editor) = editor.filter(|_| result.propagate && key == "space") {
+                editor.update(cx, |editor, cx| {
+                    editor.replace_text_in_range(None, " ", window, cx);
+                });
+            }
+        });
     }
 
     fn input(&mut self, text: &str) {

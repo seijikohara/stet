@@ -132,19 +132,42 @@ fn the_tabs_are_one_stop_of_the_tab_key(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_delete_keys_close_the_tab_with_the_keyboard(cx: &mut TestAppContext) {
+fn the_delete_keys_change_no_document_and_close_no_tab(cx: &mut TestAppContext) {
     for key in ["backspace", "delete"] {
-        let mut scene = three(cx);
-        scene.press("cmd-1");
-        reach_group(&mut scene, "tab", Role::Tab, &["c.md"]);
-        scene.press("home");
-        scene.press(key);
-        assert_eq!(scene.names(), ["b.md", "c.md"], "{key}");
-        assert_eq!(active(&mut scene), "c.md");
-        // The keyboard is in the document again.
-        scene.input("Now ");
-        assert_eq!(scene.text(), "Now Three.\n");
+        for is_held in [false, true] {
+            let mut scene = three(cx);
+            scene.press("cmd-1");
+            reach_group(&mut scene, "tab", Role::Tab, &["c.md"]);
+            scene.press("home");
+            if is_held {
+                scene.hold(key);
+            } else {
+                scene.press(key);
+                scene.press(key);
+            }
+            assert_eq!(scene.names(), ["a.md", "b.md", "c.md"], "{key}");
+            assert!(has_focus(&mut scene, Role::Tab, "a.md"), "{key}");
+            assert_eq!(scene.text(), "Three.\n", "{key}");
+            assert_eq!(scene.read("c.md"), "Three.\n", "{key}");
+        }
     }
+}
+
+#[gpui_kit::test]
+fn voiceover_finds_the_close_button_of_each_tab(cx: &mut TestAppContext) {
+    let mut scene = three(cx);
+    let names = ["Close a.md", "Close b.md", "Close c.md"];
+    let found = scene.act(|window, _| {
+        let buttons = window.find_all_by_role(Role::Button);
+        let labels = buttons.iter().filter_map(|button| button.label());
+        labels
+            .filter(|label| names.contains(label))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(found, names);
+    scene.click_name("Close a.md");
+    assert_eq!(scene.names(), ["b.md", "c.md"]);
 }
 
 #[gpui_kit::test]
