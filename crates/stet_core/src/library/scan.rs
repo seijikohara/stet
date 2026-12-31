@@ -131,7 +131,7 @@ fn problem(error: &ignore::Error) -> Option<Problem> {
             Some(Problem {
                 path: path.as_path().into(),
                 message: read_error(path, source).to_string(),
-                is_uncertain: false,
+                encodings: Vec::new(),
             })
         }
         ignore::Error::WithDepth { err, .. } | ignore::Error::WithLineNumber { err, .. } => {

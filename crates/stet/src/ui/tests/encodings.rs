@@ -393,25 +393,25 @@ fn a_replacement_remembers_an_encoding_that_the_new_bytes_do_not_show(cx: &mut T
 
 #[gpui_kit::test]
 fn a_short_text_of_another_app_does_not_become_utf_8(cx: &mut TestAppContext) {
-    // `他 job x` in EUC-JP, which is `¾ job x` in UTF-8.
-    const CHANGED: &[u8] = b"\xC2\xBE job x\n";
     let mut scene = Scene::new(cx, &[("z.md", "job\n")]);
     fs::write(scene.path("a.md"), JOB).unwrap();
     scene.open_as("a.md", Encoding::EucJp);
     assert_eq!(scene.text(), "他 job\n");
     // The app keeps the text of an open document, and asks after a click on the button.
-    fs::write(scene.path("a.md"), CHANGED).unwrap();
+    fs::write(scene.path("a.md"), CHANGED_JOB).unwrap();
     scene.press("cmd-r");
     let state = scene.tab(|tab, _| tab.state().clone());
     assert!(matches!(state, SaveState::Unreadable(_)), "{state:?}");
     assert_eq!(scene.text(), "他 job\n");
     scene.dispatch(actions::CloseTab);
     scene.click("discard");
-    // A replacement does not write the file.
+    // A replacement does not write the file, and names it.
     assert_eq!(scene.problems(), ["a.md"]);
-    assert_eq!(scene.replace_and_undo("a.md", "作業"), CHANGED);
+    let reports = scene.reports();
+    assert_eq!(scene.replace_and_undo("a.md", "作業"), CHANGED_JOB);
+    assert!(reports.borrow()[0].contains("a.md can have several encodings"));
     // The earlier encoding is the first choice.
-    scene.open_bytes("a.md", CHANGED);
+    scene.open_bytes("a.md", CHANGED_JOB);
     assert!(scene.asks());
     scene.click(("encoding", 0_usize));
     assert_eq!(scene.text(), "他 job x\n");
@@ -737,4 +737,18 @@ fn a_replacement_uses_the_encoding_of_a_file_that_lost_its_japanese_text(cx: &mu
     let replaced = scene.replace_and_undo("a.md", "作業");
     assert_eq!(replaced, b"\xBA\xEE\xB6\xC8\n");
     assert_eq!(scene.read("a.md"), "job\n");
+}
+#[gpui_kit::test]
+fn a_rename_names_a_short_text_with_a_remembered_encoding(cx: &mut TestAppContext) {
+    // `他 [b](b.md)` in EUC-JP, which is `¾ [b](b.md)` in UTF-8.
+    const LINK: &str = "¾ [b](b.md)\n";
+    let mut scene = Scene::new(cx, &[("b.md", "Two.\n")]);
+    fs::write(scene.path("a.md"), JOB).unwrap();
+    scene.open_as("a.md", Encoding::EucJp);
+    scene.dispatch(actions::CloseTab);
+    write(&scene.path("a.md"), LINK);
+    scene.press("cmd-r");
+    let reports = scene.reports();
+    assert_eq!(scene.rename_and_undo("a.md"), LINK);
+    assert!(reports.borrow()[0].contains("a.md can have several encodings"));
 }

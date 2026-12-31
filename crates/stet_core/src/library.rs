@@ -316,7 +316,7 @@ mod tests {
         let library = folder.open();
         let problems = library.index().problems().to_vec();
         assert_eq!(problems.len(), 1);
-        assert!(problems[0].is_uncertain);
+        assert!(problems[0].is_uncertain());
 
         let path = folder.path("a.md");
         let changed = library.set_encodings(folder.known("a.md", Encoding::Utf8));
@@ -403,7 +403,7 @@ mod tests {
                 fs::write(&path, other).unwrap();
                 assert!(matches!(files[0].apply(), Err(Error::ChangedOnDisk(_))));
                 assert!(folder.update(&library, &["a.md"]));
-                assert!(library.index().problems()[0].is_uncertain);
+                assert!(library.index().problems()[0].is_uncertain());
                 assert_eq!(plan(&library.index()), []);
                 assert_eq!(fs::read(&path).unwrap(), other);
                 // The bytes of the selection are back.
@@ -417,7 +417,7 @@ mod tests {
         // The bytes are also `caf辿 job` in EUC-JP, so the file can still have the encoding.
         folder.write("a.md", "café job");
         assert!(folder.update(&library, &["a.md"]));
-        assert!(library.index().problems()[0].is_uncertain);
+        assert!(library.index().problems()[0].is_uncertain());
         // Only UTF-8 has the bytes of the kanji.
         folder.write("a.md", CONVERTED);
         assert!(folder.update(&library, &["a.md"]));

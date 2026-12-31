@@ -117,9 +117,6 @@ impl Index {
         })?;
         let uncertain = parallel::map(self.problems(), control, |problem| {
             let path = &problem.path;
-            let Err(Error::UncertainEncoding(encodings)) = Contents::read(path) else {
-                return None;
-            };
             let has_change = |encoding: &Encoding| {
                 Contents::read_as(path, Some(*encoding)).is_ok_and(|contents| {
                     let text = contents.text();
@@ -127,7 +124,7 @@ impl Index {
                     !self.new_targets(path, &page, (from, to), &after).is_empty()
                 })
             };
-            let is_found = encodings.iter().any(has_change);
+            let is_found = problem.encodings.iter().any(has_change);
             is_found.then(|| Arc::clone(path))
         })?;
         Ok(Rename {
@@ -643,6 +640,20 @@ mod tests {
         fs::create_dir(folder.path("a")).unwrap();
         let renamed = plan.apply().unwrap();
         assert_eq!(renamed.uncertain, paths(["a/b/link.md", "a/b/店.md"]));
+    }
+
+    #[test]
+    fn names_a_page_that_only_its_earlier_encoding_makes_uncertain() {
+        let folder = Folder::new(&[("a.md", "¾"), ("b.md", "")]);
+        let library = folder.open_as("a.md", Encoding::EucJp);
+        // The bytes start with `他` in EUC-JP. Without the earlier encoding, they are UTF-8.
+        folder.write("a.md", "¾ [b](b.md)");
+        assert!(folder.update(&library, &["a.md"]));
+        let (from, to) = (folder.path("b.md"), folder.path("c.md"));
+        let plan = library.index().rename(&from, &to, &Control::default());
+        let plan = plan.unwrap();
+        assert_eq!(plan.edits, []);
+        assert_eq!(plan.uncertain, [Arc::from(folder.path("a.md"))]);
     }
 
     #[test]

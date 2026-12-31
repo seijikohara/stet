@@ -182,7 +182,7 @@ impl Search {
             return None;
         };
         let problems = self.workspace.read(cx).index()?.problems().iter();
-        let count = problems.filter(|problem| problem.is_uncertain).count();
+        let count = problems.filter(|problem| problem.is_uncertain()).count();
         let owner = if count == 1 { "its" } else { "their" };
         (count > 0).then(|| {
             format!(

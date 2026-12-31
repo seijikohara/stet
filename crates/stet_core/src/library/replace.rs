@@ -97,15 +97,12 @@ impl Index {
     ) -> Result<Vec<Arc<Path>>, Error> {
         let patterns = Patterns::new(query)?;
         let files = parallel::map(self.problems(), control, |problem| {
-            let Err(Error::UncertainEncoding(encodings)) = Contents::read(&problem.path) else {
-                return None;
-            };
             let has_match = |encoding: &Encoding| {
                 let pattern = patterns.get(*encoding);
                 Contents::read_as(&problem.path, Some(*encoding))
                     .is_ok_and(|contents| pattern.matches(contents.text()).next().is_some())
             };
-            let is_found = encodings.iter().any(has_match);
+            let is_found = problem.encodings.iter().any(has_match);
             is_found.then(|| Arc::clone(&problem.path))
         })?;
         Ok(files.into_iter().flatten().collect())
@@ -290,6 +287,23 @@ mod tests {
         assert_eq!(uncertain("job"), [Arc::from(folder.path("b.md"))]);
         assert_eq!(uncertain("ｶﾀｶﾅ"), [Arc::from(folder.path("b.md"))]);
         assert_eq!(uncertain("no job"), []);
+    }
+
+    #[test]
+    fn names_a_file_that_only_its_earlier_encoding_makes_uncertain() {
+        let folder = Folder::new(&[("a.md", "¾ job")]);
+        let library = folder.open_as("a.md", Encoding::EucJp);
+        // The bytes are `他 job x` in EUC-JP. Without the earlier encoding, they are UTF-8.
+        folder.write("a.md", "¾ job x");
+        assert!(folder.update(&library, &["a.md"]));
+        let index = library.index();
+        let (unsaved, control) = (HashMap::new(), Control::default());
+        let files = index.replace(&query("job"), "作業", &unsaved, &control);
+        assert_eq!(files.unwrap(), []);
+        for (text, is_found) in [("job", true), ("他", true), ("¾", true), ("店", false)] {
+            let found = index.uncertain_matches(&query(text), &control).unwrap();
+            assert_eq!(!found.is_empty(), is_found, "{text}");
+        }
     }
 
     #[test]

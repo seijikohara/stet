@@ -108,8 +108,16 @@ pub struct Problem {
     pub path: Arc<Path>,
     /// The explanation for the user.
     pub message: String,
-    /// Whether the bytes of the file do not decide its encoding.
-    pub is_uncertain: bool,
+    /// The possible encodings of the file if its bytes do not decide between them. The more
+    /// likely one is first. The list is empty for each other problem.
+    pub encodings: Vec<Encoding>,
+}
+
+impl Problem {
+    /// Returns whether the bytes of the file do not decide its encoding.
+    pub const fn is_uncertain(&self) -> bool {
+        !self.encodings.is_empty()
+    }
 }
 
 /// A link to a page from another page.
@@ -376,7 +384,10 @@ impl Index {
                 let problem = Problem {
                     path: Arc::clone(&file.path),
                     message: error.to_string(),
-                    is_uncertain: matches!(error, Error::UncertainEncoding(_)),
+                    encodings: match error {
+                        Error::UncertainEncoding(encodings) => encodings,
+                        _ => Vec::new(),
+                    },
                 };
                 (file, Some(problem))
             }
