@@ -174,7 +174,6 @@ The values come from a release build on December 31, 2026. These conditions appl
 - **Hard links:** A save replaces the file, so other hard links keep the old text. Symbolic links continue to work.
 - **Encoding:** Stet opens only UTF-8 files.
 - **Callouts:** Stet knows the five callouts of GitHub. It shows other names as text.
-- **Tables:** You can add rows and columns. To delete one, delete its text.
 - **Writing direction:** Stet does not support languages that people write from right to left.
 - **Long paragraphs:** The editor becomes slow in a paragraph of about 100 KB without a line break.
 - **Screen readers:** VoiceOver reads the Markdown source. Above 128 KB, it reaches only the text around the insertion point.

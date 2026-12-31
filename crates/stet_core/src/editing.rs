@@ -17,7 +17,7 @@ pub use self::{
     heading::set_heading,
     link::{link_to, toggle_link},
     list::{indent, insert_line_break, outdent, toggle_task},
-    table::{Side, align_table, insert_column, insert_row},
+    table::{Side, align_table, delete_column, delete_row, insert_column, insert_row},
 };
 use crate::{
     document::{Document, Edit, Replacement, Selection},
@@ -188,6 +188,8 @@ mod tests {
                 insert_row(&document, &markdown, Side::After),
                 insert_column(&document, &markdown, Side::Before),
                 insert_column(&document, &markdown, Side::After),
+                delete_row(&document, &markdown),
+                delete_column(&document, &markdown),
                 align_table(&document, &markdown),
             ];
             for edit in edits.iter().flatten() {

@@ -258,6 +258,8 @@ impl Editor {
             Command::Outdent => editing::outdent(document, markdown),
             Command::Row(side) => editing::insert_row(document, markdown, side),
             Command::Column(side) => editing::insert_column(document, markdown, side),
+            Command::DeleteRow => editing::delete_row(document, markdown),
+            Command::DeleteColumn => editing::delete_column(document, markdown),
             Command::AlignTable => editing::align_table(document, markdown),
             Command::Apply(edit) => Some(edit),
             Command::Undo => return self.change(Document::undo, window, cx),

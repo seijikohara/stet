@@ -17,6 +17,9 @@ const NEW_CELL: &str = "     ";
 /// The second line of a new column. It has the width of [`NEW_CELL`].
 const NEW_DELIMITER: &str = " --- ";
 
+/// A row with one cell and no text.
+const EMPTY_ROW: &str = "| |";
+
 /// The smallest width of a column. The second line needs the space for `:-:`.
 const MINIMUM_WIDTH: usize = 3;
 
@@ -96,6 +99,16 @@ impl<'a> TablePlace<'a> {
 
     fn source(&self) -> &'a str {
         &self.placed.block.source
+    }
+
+    /// Returns the offset in the document of the text in a cell. A row can have fewer
+    /// cells than the header, so the last cell replaces a missing one.
+    fn caret_in(&self, line: &Line, column: usize) -> usize {
+        let cell = line.cells.get(column).or(line.cells.last());
+        let offset = cell.map_or(line.range.start, |cell| {
+            text::trimmed(self.source(), cell.clone()).start
+        });
+        self.placed.start + offset
     }
 }
 
@@ -196,6 +209,70 @@ pub fn insert_column(document: &Document, markdown: &Markdown, side: Side) -> Op
     Some(Edit {
         replacements,
         selection,
+    })
+}
+
+/// Deletes the row at the insertion point, and moves the insertion point to the next row.
+/// The user cannot delete the header, because a table needs it.
+pub fn delete_row(document: &Document, markdown: &Markdown) -> Option<Edit> {
+    let place = TablePlace::new(document, markdown)?;
+    if place.line <= DELIMITER_LINE {
+        return None;
+    }
+    let source = place.source();
+    let line_start = text::line_start(source, place.lines[place.line].range.start);
+    let line_end = text::line_end(source, line_start);
+    // The last line of a document can have no line break after it.
+    let range = if line_end < source.len() {
+        line_start..line_end + 1
+    } else {
+        line_start - 1..line_end
+    };
+    let above = match place.line - 1 {
+        DELIMITER_LINE => 0,
+        line => line,
+    };
+    let line = place.lines.get(place.line + 1);
+    let caret = place.caret_in(line.unwrap_or(&place.lines[above]), place.column);
+    let replacements = vec![Replacement::new(place.placed.absolute(&range), "")];
+    Some(Edit {
+        selection: Selection::caret(caret).after(&replacements),
+        replacements,
+    })
+}
+
+/// Deletes the column at the insertion point, and moves the insertion point to the next
+/// column. The user cannot delete the only column.
+pub fn delete_column(document: &Document, markdown: &Markdown) -> Option<Edit> {
+    let place = TablePlace::new(document, markdown)?;
+    let columns = place.table.alignments.len();
+    if columns < 2 {
+        return None;
+    }
+    let replacements = place.lines.iter().filter_map(|line| {
+        // A row can have fewer cells than the header.
+        let cell = line.cells.get(place.column)?;
+        let (range, text) = if line.cells.len() == 1 {
+            // A blank line ends the table.
+            (line.range.clone(), EMPTY_ROW)
+        } else if cell.start == line.range.start || cell.end == line.range.end {
+            // The bar stays, because a row without bars can be a heading or a list.
+            (cell.clone(), "")
+        } else {
+            (cell.start..cell.end + 1, "")
+        };
+        Some(Replacement::new(place.placed.absolute(&range), text))
+    });
+    let replacements = replacements.collect::<Vec<_>>();
+    let next = if place.column + 1 < columns {
+        place.column + 1
+    } else {
+        place.column - 1
+    };
+    let caret = place.caret_in(&place.lines[place.line], next);
+    Some(Edit {
+        selection: Selection::caret(caret).after(&replacements),
+        replacements,
     })
 }
 
@@ -365,6 +442,71 @@ mod tests {
             column("> | a | b¦ |\n> |---|---|\n", Side::After),
             "> | a | b | ¦    |\n> |---|---| --- |\n"
         );
+    }
+
+    fn without_row(text: &str) -> String {
+        apply(text, delete_row).unwrap_or_else(|| "none".to_owned())
+    }
+
+    /// Deletes a column, and checks that the result is a table with the same rows.
+    fn without_column(text: &str) -> String {
+        let Some(result) = apply(text, delete_column) else {
+            return "none".to_owned();
+        };
+        let size = |text: &str| {
+            let markdown = Markdown::parse(&text.replace('¦', ""));
+            let BlockKind::Table(table) = &markdown.blocks()[0].kind else {
+                panic!("the result is not a table: {text}");
+            };
+            (table.alignments.len(), table.rows.len())
+        };
+        let (columns, rows) = size(text);
+        assert_eq!(size(&result), (columns - 1, rows), "{result}");
+        result
+    }
+
+    #[test]
+    fn deletes_a_row() {
+        assert_eq!(
+            without_row("| a | b |\n|---|---|\n| c | d¦ |\n| e | f |\n"),
+            "| a | b |\n|---|---|\n| e | ¦f |\n"
+        );
+        assert_eq!(
+            without_row("| a | b |\n|---|---|\n| c | d |\n| e¦ | f |"),
+            "| a | b |\n|---|---|\n| ¦c | d |"
+        );
+        assert_eq!(without_row(TABLE), "| ¦a | b |\n|---|:-:|\n");
+        assert_eq!(
+            without_row("> - a | b\n>   --|--\n>   c¦ | d\n>\n> Text."),
+            "> - ¦a | b\n>   --|--\n>\n> Text."
+        );
+        // A table needs its header.
+        assert_eq!(without_row("| a¦ |\n|---|\n| b |"), "none");
+        assert_eq!(without_row("| a |\n|-¦--|\n| b |"), "none");
+        assert_eq!(without_row("a¦"), "none");
+    }
+
+    #[test]
+    fn deletes_a_column() {
+        assert_eq!(without_column(TABLE), "| b |\n|:-:|\n| ¦d |\n");
+        assert_eq!(
+            without_column("| a | b |\n|---|---|\n| c | d¦ |\n"),
+            "| a |\n|---|\n| ¦c |\n"
+        );
+        // Without a bar, the first line would be a heading, and the third one a list.
+        assert_eq!(
+            without_column("a¦ | b\n---|---\nc | - d"),
+            "| ¦b\n|---\n| - d"
+        );
+        assert_eq!(without_column("a | b¦\n---|---\nc | d"), "¦a |\n---|\nc |");
+        assert_eq!(
+            without_column("> |a¦|b|c|\n> |-|:-|-|\n> |d|\n> |x\\|y|z|"),
+            "> |¦b|c|\n> |:-|-|\n> | |\n> |z|"
+        );
+        assert_eq!(without_column("a|b¦\n-|-\nc\n"), "¦a|\n-|\nc\n");
+        // A table needs one column.
+        assert_eq!(without_column("| a¦ |\n|---|"), "none");
+        assert_eq!(without_column("a¦"), "none");
     }
 
     #[test]

@@ -182,6 +182,8 @@ fn commands(has_document: bool) -> Vec<Entry> {
                 "Insert column after",
                 Command::Column(Side::After),
             ),
+            format(Icon::Table, "Delete row", Command::DeleteRow),
+            format(Icon::Table, "Delete column", Command::DeleteColumn),
             format(Icon::Table, "Align table columns", Command::AlignTable),
             Entry::action(VIEW, Icon::Heading, "Go to heading…", GoToHeading),
             Entry::action(VIEW, Icon::Search, "Find in this document", Find),

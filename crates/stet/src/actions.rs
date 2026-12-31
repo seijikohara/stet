@@ -377,6 +377,8 @@ fn format_items() -> Vec<MenuItem> {
         item("Insert Row Below", Command::Row(Side::After)),
         item("Insert Column Before", Command::Column(Side::Before)),
         item("Insert Column After", Command::Column(Side::After)),
+        item("Delete Row", Command::DeleteRow),
+        item("Delete Column", Command::DeleteColumn),
         item("Align Table Columns", Command::AlignTable),
     ]
 }
