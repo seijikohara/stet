@@ -827,6 +827,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Moves a tab to another position. The active document stays active.
+    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let count = self.tabs.len();
+        if from == to || from >= count || to >= count {
+            return;
+        }
+        let moved = self.tabs.remove(from);
+        self.tabs.insert(to, moved);
+        self.active = match self.active {
+            active if active == from => to,
+            active if (from..=to).contains(&active) => active - 1,
+            active if (to..from).contains(&active) => active + 1,
+            active => active,
+        };
+        self.save_session(cx);
+        cx.emit(WorkspaceEvent::Changed);
+        cx.notify();
+    }
+
     /// Returns whether an event can change what a view shows about the open document.
     pub fn is_about_document(event: &WorkspaceEvent) -> bool {
         match event {

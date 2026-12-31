@@ -15,12 +15,12 @@ fn find(scene: &mut Scene<'_>, role: Role, name: &str) -> Option<ElementSnapshot
     elements.pop()
 }
 
-fn has_focus(scene: &mut Scene<'_>, role: Role, name: &str) -> bool {
+pub(super) fn has_focus(scene: &mut Scene<'_>, role: Role, name: &str) -> bool {
     find(scene, role, name).is_some_and(|element| element.focused() == Some(true))
 }
 
 /// Presses a key until one of the elements has the focus.
-fn reach_group(scene: &mut Scene<'_>, key: &str, role: Role, names: &[&str]) {
+pub(super) fn reach_group(scene: &mut Scene<'_>, key: &str, role: Role, names: &[&str]) {
     let is_reached = (0..STOP_LIMIT).any(|_| {
         scene.press(key);
         names.iter().any(|name| has_focus(scene, role, name))
@@ -169,6 +169,29 @@ fn the_arrow_keys_select_a_filter(cx: &mut TestAppContext) {
     // The group is one stop.
     scene.press("tab");
     assert!(!names.iter().any(|name| has_focus(&mut scene, role, name)));
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_selected_filter_starts_the_list_again(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("a.md", super::REVIEWED)]);
+    scene.open("a.md", "In order");
+    let caret = |scene: &mut Scene<'_>| {
+        scene.tab(|tab, cx| tab.editor().read(cx).document().selection().range().start)
+    };
+    for is_clicked in [false, true] {
+        scene.press("cmd-1");
+        reach(&mut scene, "shift-tab", "findings");
+        scene.press("down down");
+        if is_clicked {
+            scene.click("All");
+        }
+        // The first press selects the first row after the click, and the third row without it.
+        scene.press("down enter");
+        let expected = if is_clicked { "In order" } else { "is read" };
+        let start = caret(&mut scene);
+        assert!(super::REVIEWED[start..].starts_with(expected), "{start}");
+        scene.press("escape");
+    }
 }
 
 #[gpui_kit::test]

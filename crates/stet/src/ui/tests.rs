@@ -13,6 +13,7 @@ mod restore;
 mod saving;
 mod settings;
 mod spelling;
+mod tabs;
 
 use std::{
     fs,
