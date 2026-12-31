@@ -253,6 +253,7 @@ It writes the changed documents immediately.
 
 - The command also works for folders in the sidebar, but it cannot move a file to another folder.
 - **Undo:** To restore the name and all links, click **Undo** in the message, or select **Edit** > **Undo Changes of Files**.
+- **Unclear encoding:** Stet does not correct the links in a document that can have several [encodings](#encodings). The dialog and the message name the document. To include the document, convert it to UTF-8 before the rename.
 - **Later changes:** If a document with a corrected link changed after the rename, the undo changes nothing and names the document.
 - **Later links:** The undo does not correct links that you wrote after the rename.
 - **Files that Stet cannot write:** If a document with a link is read-only or locked, Stet changes nothing and names the document. The undo follows the same rule.

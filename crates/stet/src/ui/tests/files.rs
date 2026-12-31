@@ -2,7 +2,9 @@
 
 use std::process::Command as Process;
 
-use super::*;
+use stet_core::document::Encoding;
+
+use super::{encodings::encoded, *};
 
 /// Changes the permissions with `chmod`. The mode `+a` prevents the replacement of a file,
 /// although its content is writable. No check before the write finds the problem.
@@ -119,6 +121,35 @@ fn one_step_restores_the_name_and_the_links(cx: &mut TestAppContext) {
     // The second undo has nothing to restore.
     scene.dispatch(actions::UndoFileChanges);
     assert_eq!(scene.names(), ["a.md", "b.md"]);
+}
+
+#[gpui_kit::test]
+fn the_user_knows_the_documents_that_keep_their_links(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("a.md", "[b](b.md)\n"), ("b.md", "Two.\n")]);
+    let bytes = encoded("店名: [b](b.md)\n", Encoding::EucJp);
+    fs::write(scene.path("shop.md"), &bytes).unwrap();
+    scene.press("cmd-r");
+    scene.open("b.md", "Two");
+    let reports = scene.reports();
+    scene.dispatch(actions::Rename);
+    scene.press("cmd-a");
+    scene.input("c");
+    let notice = scene.act(|window, _| window.find("uncertain").label().map(str::to_owned));
+    let reason = "1 document. shop.md can have several encodings. Open the file, and convert it \
+                  to UTF-8.";
+    assert_eq!(notice.unwrap(), format!("Stet does not change {reason}"));
+    scene.press("enter");
+    assert_eq!(scene.read("a.md"), "[b](c.md)\n");
+    assert_eq!(fs::read(scene.path("shop.md")).unwrap(), bytes);
+    // The undo makes the link of the document valid again.
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(
+        reports.take(),
+        [
+            format!("Renamed b.md to c.md. Stet did not change {reason}"),
+            "Restored the name b.md. ".to_owned()
+        ]
+    );
 }
 
 const LINKS: [(&str, &str); 4] = [

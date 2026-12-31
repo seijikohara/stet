@@ -25,7 +25,7 @@ const SKIPPED_LIMIT: usize = 3;
 const CHANGED_AFTER_SEARCH: &str = "changed after the search";
 /// The reason for a file whose text differs from the text after the replacement.
 const CHANGED_LATER: &str = "has later changes";
-/// The reason for a file that a replacement could damage. The folder does not contain the
+/// The reason for a file that a replacement or a rename could damage. The folder does not contain the
 /// text of the file, also when the user selected an encoding for the open document.
 const UNCERTAIN_ENCODING: &str =
     "can have several encodings. Open the file, and convert it to UTF-8";
@@ -95,6 +95,10 @@ impl Outcome {
 
     /// Returns the reasons for the skipped files.
     fn explanation(&self) -> Option<SharedString> {
+        self.explain_all("did not change")
+    }
+
+    fn explain_all(&self, result: &str) -> Option<SharedString> {
         if self.skipped.is_empty() {
             return None;
         }
@@ -109,8 +113,22 @@ impl Outcome {
         } else {
             String::new()
         };
-        let text = format!("Stet did not change {count}. {reasons}{rest}");
+        let text = format!("Stet {result} {count}. {reasons}{rest}");
         Some(text.trim_end().to_owned().into())
+    }
+}
+
+/// Explains which documents keep their links during a rename, because their bytes do not
+/// decide their encoding. `is_done` is whether the rename is complete.
+pub fn explain_uncertain(files: &[Arc<Path>], is_done: bool) -> Option<SharedString> {
+    let mut outcome = Outcome::default();
+    for path in files {
+        outcome.skip(path, UNCERTAIN_ENCODING);
+    }
+    if is_done {
+        outcome.explanation()
+    } else {
+        outcome.explain_all("does not change")
     }
 }
 

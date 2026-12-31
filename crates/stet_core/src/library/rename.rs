@@ -10,7 +10,8 @@ use std::{
 use super::{Destination, FileChange, FileKind, Index, Page, index::is_same_path};
 use crate::{
     Control, Error,
-    document::{Contents, Replacement},
+    document::{Contents, Encoding, Replacement},
+    markdown::Markdown,
     parallel,
 };
 
@@ -23,6 +24,10 @@ pub struct Rename {
     pub to: PathBuf,
     /// The changes, in the order of the files. The caller can remove a file.
     pub edits: Vec<FileEdit>,
+    /// The pages with a link to change whose bytes do not decide their encoding. The
+    /// rename does not change them, because a new target in the wrong encoding damages
+    /// them.
+    pub uncertain: Vec<Arc<Path>>,
 }
 
 /// The changes of the links in one page.
@@ -45,6 +50,9 @@ pub struct Renamed {
     pub to: PathBuf,
     /// The changes of the links. The paths are the ones after the move.
     pub changes: Vec<FileChange>,
+    /// The files of [`Rename::uncertain`] with their paths after the move. An undo restores
+    /// the target of their links, so its result has no files.
+    pub uncertain: Vec<Arc<Path>>,
 }
 
 /// Explains why [`Rename::apply`] or [`Renamed::undo`] stopped.
@@ -97,34 +105,25 @@ impl Index {
     /// Returns [`Error::Canceled`] after a cancellation.
     pub fn rename(&self, from: &Path, to: &Path, control: &Control) -> Result<Rename, Error> {
         let after = self.moved(from, to);
-        let edits = parallel::map(&self.pages(), control, |(path, page)| {
-            let new_path = moved(path, from, to);
-            let mut replacements = page
-                .links
-                .iter()
-                .chain(&page.html_links)
-                .filter_map(|link| {
-                    let before = self.locate(path, link.kind, &link.target);
-                    let old = local_path(before.destination)?;
-                    let new = moved(&old, from, to);
-                    let found = after.locate(&new_path, link.kind, &link.target);
-                    let has_case = found.is_same_case || !before.is_same_case;
-                    let found = local_path(found.destination);
-                    if has_case && found.is_some_and(|found| is_same_path(&found, &new)) {
-                        return None;
-                    }
-                    let target = after.redirected(&new_path, &page.text, link, Some(&old), &new);
-                    let range = link.destination.clone();
-                    // A link to an ignored file next to a moved page stays the same.
-                    (page.text[range.clone()] != target).then(|| Replacement::new(range, target))
+        let edits = parallel::map(&self.pages(), control, |(path, page)| FileEdit {
+            path: Arc::clone(path),
+            replacements: self.new_targets(path, page, (from, to), &after),
+            page: Arc::clone(page),
+        })?;
+        let uncertain = parallel::map(self.problems(), control, |problem| {
+            let path = &problem.path;
+            let Err(Error::UncertainEncoding(encodings)) = Contents::read(path) else {
+                return None;
+            };
+            let has_change = |encoding: &Encoding| {
+                Contents::read_as(path, Some(*encoding)).is_ok_and(|contents| {
+                    let text = contents.text();
+                    let page = Page::new(path, text, &Markdown::parse(text));
+                    !self.new_targets(path, &page, (from, to), &after).is_empty()
                 })
-                .collect::<Vec<_>>();
-            replacements.sort_by_key(|replacement| replacement.range.start);
-            FileEdit {
-                path: Arc::clone(path),
-                replacements,
-                page: Arc::clone(page),
-            }
+            };
+            let is_found = encodings.iter().any(has_change);
+            is_found.then(|| Arc::clone(path))
         })?;
         Ok(Rename {
             from: from.to_owned(),
@@ -133,7 +132,41 @@ impl Index {
                 .into_iter()
                 .filter(|edit| !edit.replacements.is_empty())
                 .collect(),
+            uncertain: uncertain.into_iter().flatten().collect(),
         })
+    }
+
+    /// Returns the new targets of the links in a page. `after` is the index after the move.
+    fn new_targets(
+        &self,
+        path: &Path,
+        page: &Page,
+        (from, to): (&Path, &Path),
+        after: &Self,
+    ) -> Vec<Replacement> {
+        let new_path = moved(path, from, to);
+        let mut replacements = page
+            .links
+            .iter()
+            .chain(&page.html_links)
+            .filter_map(|link| {
+                let before = self.locate(path, link.kind, &link.target);
+                let old = local_path(before.destination)?;
+                let new = moved(&old, from, to);
+                let found = after.locate(&new_path, link.kind, &link.target);
+                let has_case = found.is_same_case || !before.is_same_case;
+                let found = local_path(found.destination);
+                if has_case && found.is_some_and(|found| is_same_path(&found, &new)) {
+                    return None;
+                }
+                let target = after.redirected(&new_path, &page.text, link, Some(&old), &new);
+                let range = link.destination.clone();
+                // A link to an ignored file next to a moved page stays the same.
+                (page.text[range.clone()] != target).then(|| Replacement::new(range, target))
+            })
+            .collect::<Vec<_>>();
+        replacements.sort_by_key(|replacement| replacement.range.start);
+        replacements
     }
 
     /// Returns the index after a move.
@@ -194,6 +227,15 @@ impl Rename {
         changes
             .map_err(Stopped::from)
             .and_then(|changes| move_files(&self.from, &self.to, changes))
+            .map(|renamed| {
+                let paths = self.uncertain.iter();
+                Renamed {
+                    uncertain: paths
+                        .map(|path| moved(path, &self.from, &self.to).into())
+                        .collect(),
+                    ..renamed
+                }
+            })
             .map_err(|stopped| {
                 stopped.explain(|renamed, _| PartialRename {
                     remaining: renamed.clone(),
@@ -223,6 +265,7 @@ impl Renamed {
                     from: self.from.clone(),
                     to: self.from.clone(),
                     changes: rest.iter().map(FileChange::reversed).collect(),
+                    uncertain: Vec::new(),
                 },
             })
         })
@@ -264,6 +307,7 @@ fn move_files(from: &Path, to: &Path, changes: Vec<FileChange>) -> Result<Rename
         from: from.to_owned(),
         to: to.to_owned(),
         changes: Vec::new(),
+        uncertain: Vec::new(),
     };
     let mut changes = changes.into_iter().map(|mut change| {
         change.path = moved(&change.path, from, to);
@@ -308,10 +352,7 @@ mod tests {
     use std::{os::unix::fs::PermissionsExt as _, process::Command};
 
     use super::*;
-    use crate::{
-        document::{Encoding, Format},
-        library::testing::Folder,
-    };
+    use crate::{document::Format, library::testing::Folder};
 
     fn rename(folder: &Folder, from: &str, to: &str) -> Rename {
         let index = folder.open().index();
@@ -563,6 +604,43 @@ mod tests {
         ));
         assert!(folder.path("a.md").exists() && failure.partial.is_none());
         assert_eq!(fs::read(folder.path("b.md")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn names_the_pages_with_an_uncertain_encoding() {
+        let folder = Folder::new(&[("a.md", ""), ("b.md", "[a](a.md)")]);
+        let format = |encoding| Format {
+            encoding,
+            ..Format::default()
+        };
+        // The bytes are valid in both Japanese encodings, and the second text also in UTF-8.
+        let files = [
+            ("sub/link.md", "ｶﾀｶﾅ､ [a](../a.md)", Encoding::ShiftJis),
+            ("sub/店.md", "<a href=\"../a.md\">店名</a>", Encoding::EucJp),
+            ("other.md", "ｶﾀｶﾅ､ [b](b.md)", Encoding::ShiftJis),
+        ]
+        .map(|(name, text, encoding)| {
+            folder.write(name, "");
+            let bytes = Contents::new(text, format(encoding)).to_bytes().unwrap();
+            fs::write(folder.path(name), &bytes).unwrap();
+            (folder.path(name), bytes)
+        });
+        let paths = |names: [&str; 2]| names.map(|name| Arc::from(folder.path(name)));
+        let plan = rename(&folder, "a.md", "c.md");
+        assert_eq!(plan.edits.len(), 1);
+        assert_eq!(plan.uncertain, paths(["sub/link.md", "sub/店.md"]));
+        let renamed = plan.apply().unwrap();
+        assert_eq!(renamed.uncertain, plan.uncertain);
+        for (path, bytes) in files {
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+        assert_eq!(renamed.undo().unwrap().uncertain, []);
+        // The links of a moved page also change.
+        let plan = rename(&folder, "sub", "a/b");
+        assert_eq!(plan.uncertain, paths(["sub/link.md", "sub/店.md"]));
+        fs::create_dir(folder.path("a")).unwrap();
+        let renamed = plan.apply().unwrap();
+        assert_eq!(renamed.uncertain, paths(["a/b/link.md", "a/b/店.md"]));
     }
 
     #[test]

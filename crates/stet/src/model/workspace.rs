@@ -21,6 +21,7 @@ use stet_core::{
 };
 use stet_macos::FolderWatcher;
 
+pub use self::changes::explain_uncertain;
 use self::changes::{FileCommand, LastChange};
 use super::{
     after_save,
@@ -847,7 +848,9 @@ impl Workspace {
                         }
                     };
                     let mut changed = vec![from.clone(), to.clone()];
+                    let mut explanation = None;
                     if let Some((renamed, record)) = state {
+                        explanation = explain_uncertain(&renamed.uncertain, true);
                         changed.extend(renamed.changes.into_iter().map(|change| change.path));
                         this.follow_move(&from, &to, cx);
                         if is_same_folder {
@@ -866,7 +869,10 @@ impl Workspace {
                         None if is_undo => {
                             this.report(format!("Restored the name {new}"), None, can_undo, cx);
                         }
-                        None => this.report(format!("Renamed {old} to {new}"), None, can_undo, cx),
+                        None => {
+                            let title = format!("Renamed {old} to {new}");
+                            this.report(title, explanation, can_undo, cx);
+                        }
                     }
                 },
                 cx,

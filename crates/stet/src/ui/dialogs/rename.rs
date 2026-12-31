@@ -8,7 +8,8 @@ use std::{
 
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, WindowExt as _,
         button::Button,
@@ -28,7 +29,7 @@ use super::{Perform, WIDTH, footer};
 use crate::{
     assets::IconName,
     format,
-    model::Workspace,
+    model::{Workspace, workspace::explain_uncertain},
     theme::BODY,
     ui::elements::{caption, focus_field, quiet_icon},
 };
@@ -128,7 +129,12 @@ impl Render for RenameForm {
         let theme = cx.theme();
         let explanation = match &self.plan {
             Ok(plan) if plan.edits.is_empty() => {
-                caption("No document links to this file.", cx).into_any_element()
+                let text = if plan.uncertain.is_empty() {
+                    "No document links to this file."
+                } else {
+                    "Stet changes no links."
+                };
+                caption(text, cx).into_any_element()
             }
             Ok(plan) => {
                 let index = self.workspace.read(cx).index();
@@ -174,10 +180,19 @@ impl Render for RenameForm {
                 .text_color(theme.red)
                 .into_any_element(),
         };
+        let uncertain = self.plan.as_ref().ok();
+        let uncertain = uncertain.and_then(|plan| explain_uncertain(&plan.uncertain, false));
         v_flex()
             .gap_3()
             .child(Input::new(&self.input).aria_label("Name"))
             .child(explanation)
+            .children(uncertain.map(|text| {
+                caption(text.clone(), cx)
+                    .id("uncertain")
+                    .test_support()
+                    .role(Role::Status)
+                    .aria_label(text)
+            }))
     }
 }
 
