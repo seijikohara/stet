@@ -1,0 +1,158 @@
+//! Documents with another encoding than UTF-8.
+
+use stet_core::document::{Contents, Encoding, Format};
+
+use super::*;
+
+const NOTE: &str = "これはメモです。\n";
+
+fn encoded(text: &str, encoding: Encoding) -> Vec<u8> {
+    let format = Format {
+        encoding,
+        line_ending: LineEnding::CrLf,
+        ..Format::default()
+    };
+    Contents::new(text, format).to_bytes().unwrap()
+}
+
+impl Scene<'_> {
+    /// Opens a file with these bytes.
+    fn open_bytes(&mut self, name: &str, bytes: &[u8]) {
+        let path = self.path(name);
+        fs::write(&path, bytes).unwrap();
+        self.workspace(|workspace, window, cx| {
+            workspace.open_file(path, Target::Unchanged, window, cx);
+        });
+    }
+
+    fn bytes(&self, name: &str) -> Vec<u8> {
+        fs::read(self.path(name)).unwrap()
+    }
+
+    fn encoding(&mut self) -> Encoding {
+        self.tab(|tab, cx| tab.format(cx).encoding)
+    }
+
+    fn asks(&mut self) -> bool {
+        self.act(|window, cx| window.has_active_dialog(cx))
+    }
+}
+
+#[gpui_kit::test]
+fn a_save_keeps_the_encoding(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    for encoding in [
+        Encoding::ShiftJis,
+        Encoding::EucJp,
+        Encoding::Utf16Le,
+        Encoding::Utf16Be,
+    ] {
+        let name = format!("{}.md", encoding.label());
+        scene.open_bytes(&name, &encoded(NOTE, encoding));
+        assert_eq!(scene.text(), NOTE);
+        assert_eq!(scene.encoding(), encoding);
+        scene.input("はい\n");
+        let expected = encoded(&format!("はい\n{NOTE}"), encoding);
+        assert_eq!(scene.bytes(&name), expected, "{encoding:?}");
+        assert!(!scene.tab(Tab::is_modified));
+    }
+}
+
+#[gpui_kit::test]
+fn a_character_that_the_encoding_does_not_have_stops_the_save(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    let bytes = encoded(NOTE, Encoding::ShiftJis);
+    scene.open_bytes("a.md", &bytes);
+    scene.input("😀");
+    assert_eq!(scene.bytes("a.md"), bytes);
+    let state = scene.tab(|tab, _| tab.state().clone());
+    let SaveState::Unencodable(error) = state else {
+        panic!("the app saved the text: {state:?}");
+    };
+    assert!(error.contains("Shift_JIS has no character “😀”"), "{error}");
+    // The app saves the text again without the character.
+    scene.press("backspace");
+    scene.input("は");
+    let expected = encoded(&format!("は{NOTE}"), Encoding::ShiftJis);
+    assert_eq!(scene.bytes("a.md"), expected);
+    // The button of the message converts the file.
+    scene.input("😀");
+    assert!(scene.tab(Tab::is_modified));
+    scene.click("save-again");
+    assert_eq!(scene.read("a.md"), "は😀これはメモです。\r\n");
+    assert_eq!(scene.encoding(), Encoding::Utf8);
+    assert!(!scene.tab(Tab::is_modified));
+}
+
+#[gpui_kit::test]
+fn the_command_converts_a_document(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    scene.change(|values| values.saves_automatically = false);
+    let bytes = encoded(NOTE, Encoding::Utf16Le);
+    scene.open_bytes("a.md", &bytes);
+    scene.dispatch(actions::ConvertToUtf8);
+    assert!(scene.tab(Tab::is_modified));
+    assert_eq!(scene.bytes("a.md"), bytes);
+    scene.dispatch(actions::Save);
+    assert_eq!(scene.read("a.md"), "これはメモです。\r\n");
+    assert!(!scene.tab(Tab::is_modified));
+}
+
+#[gpui_kit::test]
+fn a_conversion_during_a_save_stays(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    scene.open_bytes("a.md", &encoded(NOTE, Encoding::EucJp));
+    scene.act(|window, cx| {
+        window.input("は", cx);
+        window.dispatch_action(Box::new(actions::Save), cx);
+        window.dispatch_action(Box::new(actions::ConvertToUtf8), cx);
+    });
+    assert_eq!(scene.read("a.md"), "はこれはメモです。\r\n");
+    assert_eq!(scene.encoding(), Encoding::Utf8);
+}
+
+#[gpui_kit::test]
+fn the_user_selects_an_uncertain_encoding(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    // The bytes are `あ` in EUC-JP, and `､｢` in Shift_JIS.
+    let bytes = encoded("あ", Encoding::EucJp);
+    scene.open_bytes("a.md", &bytes);
+    assert!(scene.asks());
+    assert!(scene.names().is_empty());
+    scene.click("cancel");
+    assert!(!scene.asks() && scene.names().is_empty());
+    scene.open_bytes("a.md", &bytes);
+    scene.click(("encoding", 1_usize));
+    assert!(!scene.asks());
+    assert_eq!(scene.text(), "あ");
+    scene.input("い");
+    assert_eq!(scene.bytes("a.md"), encoded("いあ", Encoding::EucJp));
+    // The app remembers the answer when another application changes the file.
+    fs::write(scene.path("a.md"), &bytes).unwrap();
+    let tab = scene.workspace(|workspace, _, _| workspace.active().unwrap().clone());
+    scene.act(|_, cx| tab.update(cx, Tab::check_file));
+    assert_eq!(scene.text(), "あ");
+}
+
+#[gpui_kit::test]
+fn the_folder_contains_the_text_of_another_encoding(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("b.md", "Two.\n")]);
+    let note = "これは[リンク](b.md)です。\n";
+    scene.open_bytes("a.md", &encoded(note, Encoding::ShiftJis));
+    scene.open("b.md", "Two");
+    let (from, to) = (scene.path("b.md"), scene.path("😀.md"));
+    let mut rename = |to: &Path| {
+        scene.workspace(|workspace, window, cx| {
+            workspace.refresh(cx);
+            let index = workspace.index().unwrap();
+            let plan = index.rename(&from, to, &stet_core::Control::default());
+            workspace.rename(plan.unwrap(), window, cx);
+        });
+    };
+    // The page cannot contain the new name, so no file changes.
+    rename(&to);
+    rename(&from.with_file_name("c.md"));
+    assert!(!scene.path("😀.md").exists());
+    let expected = encoded(&note.replace("b.md", "c.md"), Encoding::ShiftJis);
+    assert_eq!(scene.bytes("a.md"), expected);
+}

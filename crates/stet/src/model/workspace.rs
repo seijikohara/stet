@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use stet_core::{
     Control, Error,
-    document::Contents,
+    document::{Contents, Encoding},
     export,
     library::{BrokenLink, Destination, FileKind, Index, Library, Rename, RenameFailure, Renamed},
     markdown::Link,
@@ -45,6 +45,10 @@ const LONGEST_CHANGE_DELAY: Duration = Duration::from_secs(1);
 const RESTORE_TIME: Duration = Duration::from_secs(5);
 /// The number of files that the list of files shows first.
 const RECENT_LIMIT: usize = 20;
+/// The dialog for the encoding shows this number of lines, so that two versions fit in it.
+const PREVIEW_LINES: usize = 3;
+/// The dialog for the encoding shows this number of characters of a line.
+const PREVIEW_WIDTH: usize = 80;
 
 /// A place in a document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -56,6 +60,13 @@ pub enum Target {
     Range(std::ops::Range<usize>),
     /// The name of a heading after the `#` of a link.
     Anchor(String),
+}
+
+/// The start of a file in one of its possible encodings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    pub encoding: Encoding,
+    pub text: SharedString,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +87,13 @@ pub enum WorkspaceEvent {
         title: SharedString,
         /// The reasons for the files that the app did not change.
         explanation: Option<SharedString>,
+    },
+    /// The bytes of a file do not decide its encoding, so the user has to select one.
+    EncodingNeeded {
+        path: PathBuf,
+        /// The place that the user wanted to see.
+        target: Target,
+        previews: Vec<Preview>,
     },
     /// The app cannot do what the user asked for.
     Failed {
@@ -386,7 +404,29 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path = resolved(path);
+        self.read_file(resolved(path), None, target, window, cx);
+    }
+
+    /// Shows a file in the encoding that the user selected.
+    pub fn open_file_as(
+        &mut self,
+        path: PathBuf,
+        encoding: Encoding,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.read_file(path, Some(encoding), target, window, cx);
+    }
+
+    fn read_file(
+        &mut self,
+        path: PathBuf,
+        encoding: Option<Encoding>,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(index) = self.tab_of(&path, cx) {
             self.activate(index, cx);
             self.show_target(target, window, cx);
@@ -394,7 +434,7 @@ impl Workspace {
         }
         let reading = cx.background_spawn({
             let path = path.clone();
-            async move { Contents::read(&path) }
+            async move { Contents::read_as(&path, encoding) }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = reading.await;
@@ -409,12 +449,41 @@ impl Workspace {
                     this.remember(&path);
                     this.follow_file(&path, cx);
                 }
+                Err(error) => this.explain_unreadable(path, target, &error, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Asks for the encoding of a file, or shows why the app cannot open it.
+    fn explain_unreadable(
+        &self,
+        path: PathBuf,
+        target: Target,
+        error: &Error,
+        cx: &mut Context<Self>,
+    ) {
+        let Error::UncertainEncoding(encodings) = error else {
+            let title = format!("Stet cannot open {}", format::name(&path));
+            self.fail(title, error, cx);
+            return;
+        };
+        let reading = cx.background_spawn({
+            let (path, encodings) = (path.clone(), encodings.clone());
+            async move { previews(&path, &encodings) }
+        });
+        cx.spawn(async move |this, cx| {
+            let previews = reading.await;
+            // The window can be closed.
+            let _ = this.update(cx, |this, cx| match previews {
+                Ok(previews) => cx.emit(WorkspaceEvent::EncodingNeeded {
+                    path,
+                    target,
+                    previews,
+                }),
                 Err(error) => {
-                    this.fail(
-                        format!("Stet cannot open {}", format::name(&path)),
-                        &error,
-                        cx,
-                    );
+                    let title = format!("Stet cannot open {}", format::name(&path));
+                    this.fail(title, &error, cx);
                 }
             });
         })
@@ -837,6 +906,7 @@ impl Workspace {
                     path: tab.path().to_owned(),
                     is_draft: tab.is_draft(),
                     position: tab.editor().read(cx).document().selection().head,
+                    encoding: tab.format(cx).encoding,
                 }
             })
             .collect();
@@ -890,8 +960,8 @@ impl Workspace {
                     match contents {
                         Ok(contents) => this.restore_tab(contents, saved, window, cx),
                         Err(error) => {
-                            let name = format::name(&saved.path);
-                            this.fail(format!("Stet cannot open {name}"), &error, cx);
+                            let target = Target::Range(saved.position..saved.position);
+                            this.explain_unreadable(saved.path, target, &error, cx);
                         }
                     }
                 }
@@ -946,6 +1016,24 @@ impl Workspace {
             self.follow_file(&saved.path, cx);
         }
     }
+}
+
+/// Returns the text of a file in each of the encodings.
+fn previews(path: &Path, encodings: &[Encoding]) -> Result<Vec<Preview>, Error> {
+    let previews = encodings.iter().map(|encoding| {
+        let contents = Contents::read_as(path, Some(*encoding))?;
+        // Lines with only Latin letters are the same in all encodings.
+        let lines = contents.text().lines().filter(|line| !line.is_ascii());
+        let lines = lines
+            .take(PREVIEW_LINES)
+            .map(|line| line.chars().take(PREVIEW_WIDTH).collect::<String>())
+            .collect::<Vec<_>>();
+        Ok(Preview {
+            encoding: *encoding,
+            text: lines.join("\n").into(),
+        })
+    });
+    previews.collect()
 }
 
 /// Returns the address for another app, or `None` when it can start a program.

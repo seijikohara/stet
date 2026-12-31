@@ -73,6 +73,23 @@ impl Scene<'_> {
         })
     }
 
+    /// Opens a file with these bytes outside the folder, which all pictures share.
+    fn open_other(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
+        let folder = self
+            .folder
+            .parent()
+            .context("The folder is in the home folder")?;
+        let path = folder.join(name);
+        std::fs::write(&path, bytes)?;
+        let shell = self.shell.clone();
+        self.update(|window, cx| {
+            let workspace = shell.read(cx).workspace().clone();
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_file(path, Target::Unchanged, window, cx);
+            });
+        })
+    }
+
     /// Presses keys, such as `cmd-k`.
     fn press(&mut self, keys: &'static str) -> Result<()> {
         for key in keys.split_whitespace() {
@@ -235,6 +252,18 @@ const OTHER: &[(&str, Act)] = &[
         scene.press("cmd-r")?;
         std::fs::write(&path, text)?;
         Ok(())
+    }),
+    ("other-encoding", |scene| {
+        // The bytes are the same as `､｢` in Shift_JIS.
+        scene.open_other("memo.md", b"# Memo\n\n\xA4\xA2\n")
+    }),
+    ("other-not-encodable", |scene| {
+        // The text is `これはメモです。` in Shift_JIS.
+        scene.open_other(
+            "memo.md",
+            b"\x82\xB1\x82\xEA\x82\xCD\x83\x81\x83\x82\x82\xC5\x82\xB7\x81B",
+        )?;
+        scene.write("😀")
     }),
     ("other-missing", |scene| {
         let path = scene.folder.join("docs/lost.md");

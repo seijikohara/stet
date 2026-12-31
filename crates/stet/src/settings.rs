@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::{App, BorrowAppContext as _, Global};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
-use stet_core::document::{Format, LineEnding};
+use stet_core::document::{Encoding, Format, LineEnding};
 
 /// The key in the user defaults.
 const KEY: &str = "settings";
@@ -80,6 +80,20 @@ pub struct SavedTab {
     pub is_draft: bool,
     /// The insertion point in bytes.
     pub position: usize,
+    /// The encoding of the file. The user can have selected it.
+    #[serde(with = "SavedEncoding", default)]
+    pub encoding: Encoding,
+}
+
+/// The names of the encodings in the settings.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Encoding")]
+enum SavedEncoding {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+    ShiftJis,
+    EucJp,
 }
 
 impl TextWidth {
@@ -211,12 +225,12 @@ impl Values {
     /// Returns the properties of a new document.
     pub fn new_format(&self) -> Format {
         Format {
-            has_byte_order_mark: false,
             line_ending: if self.uses_crlf {
                 LineEnding::CrLf
             } else {
                 LineEnding::Lf
             },
+            ..Format::default()
         }
     }
 }

@@ -276,6 +276,12 @@ impl Editor {
         cx.notify();
     }
 
+    /// Selects UTF-8 for the next save.
+    pub fn convert_to_utf8(&mut self, cx: &mut Context<Self>) {
+        self.document.convert_to_utf8();
+        cx.notify();
+    }
+
     /// Adds the changes that another program made in the file. [`Document::conflicts`] has
     /// the places that both sides changed.
     pub fn merge(&mut self, disk: Contents, cx: &mut Context<Self>) {

@@ -1,6 +1,7 @@
 //! The operations of the user in the complete window.
 
 mod conflicts;
+mod encodings;
 mod export;
 mod files;
 mod links;
@@ -211,7 +212,7 @@ fn without_the_automatic_save_only_the_command_writes(cx: &mut TestAppContext) {
     assert_eq!(scene.read("a.md"), "One\r\ntwo\r\n");
     scene.press("cmd-s");
     assert_eq!(scene.read("a.md"), "Not One\r\ntwo\r\n");
-    let format = scene.tab(|tab, _| tab.format());
+    let format = scene.tab(|tab, cx| tab.format(cx));
     assert_eq!(format.line_ending, LineEnding::CrLf);
 }
 

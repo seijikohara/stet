@@ -53,8 +53,9 @@ impl FileChange {
         }
     }
 
-    /// Returns an error unless the file has the old contents.
+    /// Returns an error unless the file has the old contents and can get the new ones.
     pub(super) fn check(&self) -> Result<(), Error> {
+        self.new.bytes_for(&self.path)?;
         self.expect(&self.old)
     }
 
@@ -84,7 +85,8 @@ impl FileChange {
     }
 
     fn expect(&self, contents: &Contents) -> Result<(), Error> {
-        if Contents::read(&self.path)? == *contents {
+        let encoding = contents.format.encoding;
+        if Contents::read_as(&self.path, Some(encoding))? == *contents {
             Ok(())
         } else {
             Err(Error::ChangedOnDisk(self.path.clone()))

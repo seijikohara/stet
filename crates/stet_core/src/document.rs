@@ -4,6 +4,7 @@ mod body;
 mod conflict;
 mod contents;
 mod edit;
+mod encoding;
 mod history;
 mod merge;
 #[cfg(test)]
@@ -18,6 +19,7 @@ pub use self::{
     conflict::Conflict,
     contents::{Contents, Format, TEMPORARY_PREFIX},
     edit::{Edit, Replacement, Selection},
+    encoding::Encoding,
 };
 use self::{
     conflict::Tracked,
@@ -97,14 +99,32 @@ impl Document {
         self.saved.clone()
     }
 
-    /// Returns whether the text or a line break differs from the file.
+    /// Returns the encoding and the line break for the next save.
+    pub fn format(&self) -> Format {
+        self.contents.format
+    }
+
+    /// Selects UTF-8 for the next save. The user cannot undo the selection.
+    pub fn convert_to_utf8(&mut self) {
+        // Many programs do not expect a byte order mark in UTF-8.
+        self.contents.format = Format {
+            encoding: Encoding::Utf8,
+            has_byte_order_mark: false,
+            line_ending: self.contents.format.line_ending,
+        };
+    }
+
+    fn is_converted(&self) -> bool {
+        self.contents.format.encoding != self.saved.format.encoding
+    }
+
+    /// Returns whether the text, a line break, or the encoding differs from the file.
     pub fn is_modified(&self) -> bool {
-        self.contents.body != self.saved.body
+        self.is_converted() || self.contents.body != self.saved.body
     }
 
     /// Records that the file now has these contents.
     pub fn mark_saved(&mut self, contents: Contents) {
-        self.contents.format = contents.format;
         self.saved = contents;
         self.history.seal();
     }
@@ -152,6 +172,16 @@ impl Document {
             });
             self.conflict_count += 1;
         }
+        let format = self.contents.format;
+        self.contents.format = if self.is_converted() {
+            // The user selected the encoding.
+            Format {
+                line_ending: disk.format.line_ending,
+                ..format
+            }
+        } else {
+            disk.format
+        };
         self.mark_saved(disk);
     }
 
@@ -728,7 +758,7 @@ mod tests {
 
     /// Returns the bytes that the application writes.
     fn written(document: &Document) -> String {
-        String::from_utf8(document.contents().to_bytes()).unwrap()
+        String::from_utf8(document.contents().to_bytes().unwrap()).unwrap()
     }
 
     fn read(source: &str) -> Contents {
@@ -762,6 +792,28 @@ mod tests {
         );
         document.undo();
         assert_eq!(written(&document), "one\r\ntwo\nthree\r\n");
+    }
+
+    #[test]
+    fn a_selected_encoding_stays_until_the_next_save() {
+        let format = Format {
+            encoding: Encoding::Utf16Le,
+            has_byte_order_mark: true,
+            line_ending: LineEnding::CrLf,
+        };
+        let file = |text: &str| Contents::new(text, format);
+        let mut document = Document::new(file("one\ntwo\n"));
+        let old = document.contents();
+        document.convert_to_utf8();
+        assert!(document.is_modified());
+        // The app finished a write that started before the selection.
+        document.mark_saved(old);
+        assert!(document.is_modified());
+        document.merge(file("one\ntwo\nthree\n"));
+        assert!(document.is_modified());
+        assert_eq!(written(&document), "one\r\ntwo\r\nthree\r\n");
+        document.mark_saved(document.contents());
+        assert!(!document.is_modified());
     }
 
     #[test]

@@ -49,6 +49,8 @@ actions!(
         Rename,
         /// Shows the file in the Finder.
         ShowInFinder,
+        /// Changes the encoding of the document to UTF-8.
+        ConvertToUtf8,
         /// Writes the document as a web page.
         ExportHtml,
         /// Writes the document as a PDF file.
@@ -257,6 +259,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Save As…", SaveAs),
                 MenuItem::action("Rename…", Rename),
                 MenuItem::action("Show in Finder", ShowInFinder),
+                MenuItem::action("Convert to UTF-8", ConvertToUtf8),
                 MenuItem::separator(),
                 MenuItem::action("Export as HTML…", ExportHtml),
                 MenuItem::action("Export as PDF…", ExportPdf),

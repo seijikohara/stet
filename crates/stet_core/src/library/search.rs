@@ -386,10 +386,10 @@ mod tests {
             let matches: Vec<_> = pattern.matches(document.text()).collect();
             let edit = pattern.replace(document.text(), &matches, "task", document.selection());
             document.apply(&edit);
-            let bytes = document.contents().to_bytes();
+            let bytes = document.contents().to_bytes().unwrap();
             assert_eq!(bytes, text.replace("job", "task").as_bytes());
             document.undo();
-            assert_eq!(document.contents().to_bytes(), text.as_bytes());
+            assert_eq!(document.contents().to_bytes().unwrap(), text.as_bytes());
             assert!(!document.can_undo());
         }
     }

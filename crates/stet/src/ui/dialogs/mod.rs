@@ -1,6 +1,7 @@
 //! Dialogs that ask for a decision or for options.
 
 pub mod close;
+pub mod encoding;
 pub mod rename;
 pub mod replace;
 pub mod settings;
@@ -31,10 +32,6 @@ type Perform = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 fn footer(other: Option<Button>, action: Button, perform: Perform) -> DialogFooter {
     // The library stretches the buttons to the width of their parents.
     let fixed = |button: Button| div().flex_none().child(button.into_any_element());
-    let cancel = Button::new("cancel")
-        .outline()
-        .label("Cancel")
-        .on_click(|_, window, cx| window.close_dialog(cx));
     let action = action
         .primary()
         // The key that opened the dialog can still be down. It must not click the button.
@@ -50,6 +47,14 @@ fn footer(other: Option<Button>, action: Button, perform: Perform) -> DialogFoot
         });
     DialogFooter::new()
         .children(other.map(fixed))
-        .child(fixed(cancel))
+        .child(fixed(cancel()))
         .child(fixed(action))
+}
+
+/// Returns the button that closes a dialog without an effect.
+fn cancel() -> Button {
+    Button::new("cancel")
+        .outline()
+        .label("Cancel")
+        .on_click(|_, window, cx| window.close_dialog(cx))
 }

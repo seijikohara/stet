@@ -15,7 +15,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use stet_core::{export, library::Page};
+use stet_core::{document::Encoding, export, library::Page};
 use stet_macos::PrintTarget;
 
 use super::{
@@ -27,12 +27,12 @@ use super::{
 };
 use crate::{
     actions::{
-        About, CloseTab, CloseWindow, CopyHtml, CopyPlainText, ExportHtml, ExportPdf, GoToFile,
-        GoToHeading, LargerText, Minimize, NewDocument, NextTab, OpenFile, OpenFolder, PreviousTab,
-        Print, Quit, Refresh, Rename, ResetTextSize, Save, SaveAs, ShowCommands, ShowFiles,
-        ShowFindings, ShowInFinder, ShowLinks, ShowOutline, ShowProblems, ShowSearch, ShowSettings,
-        SmallerText, SwitchFolder, ToggleFocusMode, TogglePanel, ToggleReview, ToggleSidebar,
-        UndoFileChanges, WINDOW_CONTEXT, Zoom,
+        About, CloseTab, CloseWindow, ConvertToUtf8, CopyHtml, CopyPlainText, ExportHtml,
+        ExportPdf, GoToFile, GoToHeading, LargerText, Minimize, NewDocument, NextTab, OpenFile,
+        OpenFolder, PreviousTab, Print, Quit, Refresh, Rename, ResetTextSize, Save, SaveAs,
+        ShowCommands, ShowFiles, ShowFindings, ShowInFinder, ShowLinks, ShowOutline, ShowProblems,
+        ShowSearch, ShowSettings, SmallerText, SwitchFolder, ToggleFocusMode, TogglePanel,
+        ToggleReview, ToggleSidebar, UndoFileChanges, WINDOW_CONTEXT, Zoom,
     },
     environment::Environment,
     model::{
@@ -207,6 +207,11 @@ impl Shell {
                 };
                 notices::report_changes(title, explanation, can_undo, window, cx, undo);
             }
+            WorkspaceEvent::EncodingNeeded {
+                path,
+                target,
+                previews,
+            } => dialogs::encoding::ask(&self.workspace, path, target, previews, window, cx),
             WorkspaceEvent::Failed { title, message } => {
                 notices::show_error(title.clone(), message, window, cx);
             }
@@ -695,6 +700,17 @@ impl Shell {
         }
     }
 
+    fn convert_to_utf8(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active(cx) else {
+            return;
+        };
+        if tab.read(cx).format(cx).encoding == Encoding::Utf8 {
+            notices::inform("The document already uses UTF-8", window, cx);
+        } else {
+            tab.update(cx, Tab::convert_to_utf8);
+        }
+    }
+
     /// Adds the commands that work without a document.
     fn add_app_commands<E: gpui_kit::InteractiveElement>(element: E, cx: &mut Context<Self>) -> E {
         element
@@ -774,6 +790,9 @@ impl Shell {
                     let path = tab.read(cx).path().to_owned();
                     dialogs::rename::open(&this.workspace, path, window, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ConvertToUtf8, window, cx| {
+                this.convert_to_utf8(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowInFinder, _, cx| {
                 if let Some(tab) = this.active(cx) {

@@ -558,14 +558,18 @@ mod tests {
     #[test]
     fn a_file_with_another_encoding_is_a_problem() {
         let folder = Folder::new(&[("a.md", "")]);
-        fs::write(folder.path("sjis.md"), [0x82, 0xA0]).unwrap();
+        // The files contain `あ` in Shift_JIS, and `é` in Windows-1252.
+        fs::write(folder.path("japanese.md"), [0x82, 0xA0]).unwrap();
+        fs::write(folder.path("latin.md"), [0xE9]).unwrap();
         let library = folder.open();
         let index = library.index();
-        assert!(index.file(&folder.path("sjis.md")).unwrap().page.is_none());
+        let page = |name: &str| index.file(&folder.path(name)).unwrap().page.clone();
+        assert_eq!(page("japanese.md").unwrap().text, "あ");
+        assert!(page("latin.md").is_none());
         assert_eq!(index.problems().len(), 1);
         assert!(index.problems()[0].message.contains("UTF-8"));
-        folder.write("sjis.md", "あ");
-        assert!(folder.update(&library, &["sjis.md"]));
+        folder.write("latin.md", "é");
+        assert!(folder.update(&library, &["latin.md"]));
         assert_eq!(library.index().problems(), []);
     }
 

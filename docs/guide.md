@@ -408,6 +408,20 @@ If you turned off **Save automatically**, press <kbd>⌘S</kbd>. The title bar s
 A save keeps the permissions of the file and follows symbolic links.
 It replaces the file, so another hard link to the file keeps the old text.
 
+### Encodings
+
+Stet finds the encoding of a file, and it keeps the encoding when it saves. The bar below the document shows the name of the encoding.
+
+| Encoding | Condition |
+| --- | --- |
+| UTF-8 | With or without a byte order mark. New documents use UTF-8 without the mark. |
+| UTF-16 LE, UTF-16 BE | The file starts with a byte order mark. |
+| Shift_JIS, EUC-JP | The bytes stay the same when Stet writes the unchanged text again. |
+
+- **Unclear encoding:** If the bytes do not decide the encoding, Stet shows the text in each possible encoding. Click **Open as …** next to the correct text.
+- **Missing character:** Shift_JIS and EUC-JP do not have all characters, such as emoji. Stet then does not save the document, and a message names the first missing character. Click **Convert to UTF-8**, or remove the character.
+- **Conversion:** To convert a document at any time, select **File** > **Convert to UTF-8**. The line breaks stay the same. You cannot undo the conversion.
+
 ### Drafts
 
 A new document is a draft without a file. The title bar shows **Draft**.
@@ -509,7 +523,9 @@ To change the permission, open **System Settings**, and select **Privacy & Secur
 
 | Problem or message | Solution |
 | --- | --- |
-| **The file is not UTF-8 text** | Convert the file to UTF-8 in another editor, and open it again. |
+| **Stet does not know the encoding of the file** | Convert the file to UTF-8 in another editor, and open it again. |
+| **Stet is not sure about the encoding of the file** | Open the file, and [select the correct text](#encodings). To include the file in the folder search, convert it to UTF-8. |
+| **… has no character …** | Click **Convert to UTF-8**, or remove the character. |
 | **Stet cannot save …** | Read the reason in the message. Correct the permissions or free some space, and click **Try again**. |
 | **Stet cannot read …** | Correct the permissions of the file, and click **Try again**. To keep the text in another file, click **Save as…**. |
 | **The file of this document is gone** | Click **Create again**, or click **Save as…** to use another name. |

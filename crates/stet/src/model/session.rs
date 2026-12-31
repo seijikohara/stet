@@ -8,7 +8,7 @@ use std::{
 use gpui_kit::App;
 use stet_core::{
     Error,
-    document::{Contents, TEMPORARY_PREFIX},
+    document::{Contents, Encoding, TEMPORARY_PREFIX},
 };
 
 use crate::{
@@ -55,7 +55,7 @@ impl Session {
     pub fn read(mut self) -> Vec<(SavedTab, Result<Contents, Error>)> {
         self.tabs.extend(self.other_drafts());
         let documents = self.tabs.into_iter().map(|tab| {
-            let contents = Contents::read(&tab.path);
+            let contents = Contents::read_as(&tab.path, Some(tab.encoding));
             (tab, contents)
         });
         documents
@@ -87,6 +87,7 @@ impl Session {
             path,
             is_draft: true,
             position: 0,
+            encoding: Encoding::default(),
         };
         paths.into_iter().map(draft).collect()
     }

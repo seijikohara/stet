@@ -1,5 +1,7 @@
 //! The start of the app with the documents of the last session.
 
+use stet_core::document::Encoding;
+
 use super::*;
 use crate::settings::SavedTab;
 
@@ -55,6 +57,32 @@ fn a_quick_quit_keeps_the_list_of_the_documents(cx: &mut TestAppContext) {
     scene.start();
     scene.finish_start();
     assert_eq!(scene.names(), ["a.md", "Untitled"]);
+}
+
+#[gpui_kit::test]
+fn the_app_remembers_the_encoding_of_a_document(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("b.md", "")]);
+    // The bytes are `あ` in EUC-JP, and `､｢` in Shift_JIS.
+    let path = scene.path("a.md");
+    fs::write(&path, [0xA4, 0xA2]).unwrap();
+    scene.workspace(|workspace, window, cx| {
+        workspace.open_file_as(path, Encoding::EucJp, Target::Unchanged, window, cx);
+    });
+    let saved = serde_json::to_string(&scene.saved_tabs()).unwrap();
+    let saved: Vec<SavedTab> = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved, scene.saved_tabs());
+    scene.quit_at_once();
+    scene.start();
+    scene.finish_start();
+    assert_eq!(scene.names(), ["a.md"]);
+    assert_eq!(scene.text(), "あ");
+}
+
+#[test]
+fn a_document_of_an_older_version_has_utf_8() {
+    let saved = r#"{ "path": "/a.md", "is_draft": false, "position": 1 }"#;
+    let saved: SavedTab = serde_json::from_str(saved).unwrap();
+    assert_eq!(saved.encoding, Encoding::Utf8);
 }
 
 #[gpui_kit::test]

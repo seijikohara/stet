@@ -278,7 +278,7 @@ fn a_text_goes_to_a_file_that_another_application_restores(cx: &mut TestAppConte
 fn the_app_reads_a_file_again_after_a_problem(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("a.md", "One.\n")]);
     scene.open("a.md", "One");
-    let damaged = [0xFF, 0xFE];
+    let damaged = [0xE9];
     fs::write(scene.path("a.md"), damaged).unwrap();
     scene.press("cmd-r");
     let is_unreadable =

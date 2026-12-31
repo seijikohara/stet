@@ -58,6 +58,8 @@ pub enum SaveState {
     Saving,
     /// The app cannot write the file.
     Failed(SharedString),
+    /// The encoding of the file does not have a character of the text.
+    Unencodable(SharedString),
     /// The app cannot read the file any more, so it cannot compare the text with it.
     Unreadable(SharedString),
     /// Another application moved or deleted the file.
@@ -95,7 +97,6 @@ pub struct Tab {
     editor: Entity<Editor>,
     /// The text for which all positions in this value are correct.
     text: String,
-    format: Format,
     state: SaveState,
     /// Whether a file exists. The first save of a draft creates it.
     has_file: bool,
@@ -140,7 +141,7 @@ impl Tab {
     ) -> Self {
         let style = theme::editor_style(cx);
         let folder = location.folder();
-        let (text, format) = (contents.text().to_owned(), contents.format);
+        let text = contents.text().to_owned();
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(style, window, cx);
             editor.open(contents, folder, cx);
@@ -181,7 +182,6 @@ impl Tab {
             location,
             editor,
             text,
-            format,
             state: SaveState::Ready,
             has_file,
             saves: 0,
@@ -235,9 +235,9 @@ impl Tab {
         &self.state
     }
 
-    /// Returns the encoding and the line break of the file.
-    pub fn format(&self) -> Format {
-        self.format
+    /// Returns the encoding and the line break for the next save.
+    pub fn format(&self, cx: &App) -> Format {
+        self.editor.read(cx).document().format()
     }
 
     /// Returns the places where another application changed the same text.
@@ -320,7 +320,9 @@ impl Tab {
                 )
                 .into(),
             ),
-            SaveState::Failed(error) | SaveState::Unreadable(error) => Some(error.clone()),
+            SaveState::Failed(error)
+            | SaveState::Unencodable(error)
+            | SaveState::Unreadable(error) => Some(error.clone()),
             SaveState::Missing => Some(
                 format!("The file of {name} is gone. Create it again, or close the document.")
                     .into(),
@@ -711,6 +713,18 @@ impl Tab {
         }
     }
 
+    /// Selects UTF-8 for the file. The function writes the file if the app saves
+    /// automatically, and after a save that the old encoding prevented.
+    pub fn convert_to_utf8(&mut self, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.convert_to_utf8(cx));
+        if matches!(self.state, SaveState::Unencodable(_)) || self.saves_automatically(cx) {
+            self.save(cx);
+        }
+        cx.emit(TabEvent::Changed);
+        cx.notify();
+    }
+
     /// Writes the text after a question. The text replaces the version of another
     /// application, and the app creates a deleted file again.
     pub fn save_own_version(&mut self, cx: &mut Context<Self>) {
@@ -790,6 +804,10 @@ impl Tab {
                 self.needs_save = true;
                 self.needs_check = true;
             }
+            Err(error @ Error::Unencodable { .. }) => {
+                self.state = SaveState::Unencodable(error.to_string().into());
+                self.needs_save = false;
+            }
             Err(error) => {
                 log::warn!("{error}");
                 self.state = SaveState::Failed(error.to_string().into());
@@ -834,7 +852,9 @@ impl Tab {
         }
         let saves = self.saves;
         let path = self.path().to_owned();
-        let reading = cx.background_spawn(async move { Contents::read(&path) });
+        let saved = self.editor.read(cx).document().saved_contents();
+        let encoding = saved.format.encoding;
+        let reading = cx.background_spawn(async move { Contents::read_as(&path, Some(encoding)) });
         cx.spawn(async move |this, cx| {
             let result = reading.await;
             let _ = this.update(cx, |this, cx| {
@@ -864,7 +884,6 @@ impl Tab {
                     self.needs_save |= self.saves_automatically(cx);
                 }
                 if disk != self.editor.read(cx).document().saved_contents() {
-                    self.format = disk.format;
                     self.editor.update(cx, |editor, cx| editor.merge(disk, cx));
                 }
                 if std::mem::take(&mut self.needs_save) && self.conflicts(cx).is_empty() {

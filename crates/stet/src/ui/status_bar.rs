@@ -9,7 +9,7 @@ use gpui_kit::{
     },
     div, px,
 };
-use stet_core::document::LineEnding;
+use stet_core::document::{Encoding, LineEnding};
 
 use crate::{
     actions::{ShowFindings, WINDOW_CONTEXT, dispatch},
@@ -33,11 +33,10 @@ pub fn render(tab: &Entity<Tab>, cx: &App) -> impl IntoElement + use<> {
     };
     let document = tab.editor().read(cx).document();
     let (line, column) = position(document.text(), document.selection().head);
-    let properties = tab.format();
-    let encoding = if properties.has_byte_order_mark {
-        "UTF-8 with BOM"
-    } else {
-        "UTF-8"
+    let properties = tab.format(cx);
+    let encoding = match properties.encoding {
+        Encoding::Utf8 if properties.has_byte_order_mark => "UTF-8 with BOM",
+        encoding => encoding.label(),
     };
     let line_ending = match properties.line_ending {
         LineEnding::Lf => "LF",
@@ -55,7 +54,10 @@ pub fn render(tab: &Entity<Tab>, cx: &App) -> impl IntoElement + use<> {
     });
     let state = match tab.state() {
         SaveState::Saving => Some("Saving"),
-        SaveState::Failed(_) | SaveState::Unreadable(_) | SaveState::Missing => Some("Not saved"),
+        SaveState::Failed(_)
+        | SaveState::Unencodable(_)
+        | SaveState::Unreadable(_)
+        | SaveState::Missing => Some("Not saved"),
         SaveState::Ready => None,
     };
     h_flex()
