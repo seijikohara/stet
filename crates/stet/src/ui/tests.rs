@@ -1,6 +1,7 @@
 //! The operations of the user in the complete window.
 
 mod conflicts;
+mod export;
 mod files;
 mod links;
 mod quit;

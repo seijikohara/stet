@@ -369,6 +369,8 @@ The current line stays in the middle of the window.
 | Goal | Action |
 | --- | --- |
 | Create a web page | Press <kbd>⇧⌘E</kbd> |
+| Create a PDF file | Select **File** > **Export as PDF…** |
+| Print | Press <kbd>⌥⌘P</kbd> |
 | Copy for an email or another editor | Press <kbd>⌥⌘C</kbd> |
 | Copy without Markdown signs | Select **File** > **Copy as Plain Text** |
 
@@ -381,7 +383,12 @@ An exported page is one HTML file with a table of contents. It adapts to a light
 - The page contains no front matter, no comments, and no scripts. It shows other HTML as text.
 - Links such as `[[setup]]` become text if they point to another file.
 
-To print a document, export it and open the file in a web browser.
+Printed pages and PDF files have the same content as an exported page. These differences apply:
+
+- **Images on the Internet:** The pages show the text of the image instead. Stet makes no request for them.
+- **Colors:** The pages always have the colors of a light appearance.
+- **Long lines:** Code and wide tables break into several lines, because paper does not scroll.
+- **Paper:** The print dialog of macOS contains the paper size. A PDF file has the default paper size and the default margins of macOS.
 
 ## Save, drafts, and changes by other apps
 
@@ -531,6 +538,7 @@ Press <kbd>⌘K</kbd> to search the commands.
 | Save, save as | <kbd>⌘S</kbd>, <kbd>⇧⌘S</kbd> |
 | Show in Finder | <kbd>⌥⌘R</kbd> |
 | Export as HTML, copy as HTML | <kbd>⇧⌘E</kbd>, <kbd>⌥⌘C</kbd> |
+| Print | <kbd>⌥⌘P</kbd> |
 | Next document, previous document | <kbd>⌃Tab</kbd> or <kbd>⇧⌘]</kbd>, <kbd>⌃⇧Tab</kbd> or <kbd>⇧⌘[</kbd> |
 | Close the document | <kbd>⌘W</kbd> |
 | Close the window and quit | <kbd>⇧⌘W</kbd> or <kbd>⌘Q</kbd> |

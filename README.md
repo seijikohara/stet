@@ -31,6 +31,7 @@ In the app, **Stet** is the command that keeps your text as it is.
 - **Your decision:** Each mark explains the problem. Apply the suggestion, or keep your text.
 - **Links:** Stet lists the broken links of a folder. If you rename a file, Stet corrects the links to it.
 - **Replace in a folder:** Stet shows each changed line before it replaces text in all documents. One command restores the files.
+- **Export:** Stet prints a document, and it writes HTML and PDF files. The files contain the images of your Mac.
 - **Ordinary files:** Stet works with the folders and the Markdown files that you have. It adds no files to them.
 - **Offline:** Stet does not use the network. Your text stays on your Mac. [Privacy](#privacy) gives the details.
 
@@ -167,7 +168,7 @@ The values come from a release build on December 31, 2026. These conditions appl
 - **Review:** The review uses rules, and it does not check the grammar. It can miss a problem, and it can mark a correct sentence.
 - **Spelling:** The [spelling check](docs/guide.md#check-the-spelling) is off at first, because it also marks technical terms. It skips Japanese text.
 - **Undo in a folder:** You can undo only the last replacement in the folder, until Stet quits.
-- **Print:** Stet does not print and does not create PDF files. Export the document as HTML, and print it from a web browser.
+- **Print:** Printed pages and PDF files do not contain images from the Internet. A PDF file has the default paper size of macOS.
 - **Rename:** Stet does not correct links in HTML, such as `<a href>` and `<img src>`. You cannot undo a rename.
 - **Changes by other apps:** Stet merges them line by line. If you and another app change the same line, you select a version.
 - **Hard links:** A save replaces the file, so other hard links keep the old text. Symbolic links continue to work.

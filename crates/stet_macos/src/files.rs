@@ -47,7 +47,7 @@ fn write_html(pasteboard: &NSPasteboard, html: &str, text: &str) {
     }
 }
 
-fn file_url(file: &Path) -> Retained<NSURL> {
+pub(crate) fn file_url(file: &Path) -> Retained<NSURL> {
     NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy()))
 }
 

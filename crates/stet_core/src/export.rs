@@ -42,6 +42,9 @@ pub struct HtmlOptions {
     /// reader sees its text. HTML can contain scripts, so the user must trust the
     /// document.
     pub allows_html: bool,
+    /// Whether the page prevents scripts and all requests. The reader then sees only the
+    /// images inside the page. The app prints such a page.
+    pub is_offline: bool,
 }
 
 /// The place of the images of an HTML document.

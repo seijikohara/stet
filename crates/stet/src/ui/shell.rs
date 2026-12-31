@@ -5,16 +5,18 @@ use std::{
     time::Duration,
 };
 
+use futures_channel::oneshot;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    App, AppContext as _, AsyncWindowContext, Context, Entity, ExternalPaths, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     Styled as _, Subscription, Task, Window,
     component::{ActiveTheme as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
     px,
 };
-use stet_core::export;
+use stet_core::{export, library::Page};
+use stet_macos::PrintTarget;
 
 use super::{
     dialogs,
@@ -25,12 +27,12 @@ use super::{
 };
 use crate::{
     actions::{
-        About, CloseTab, CloseWindow, CopyHtml, CopyPlainText, ExportHtml, GoToFile, GoToHeading,
-        LargerText, Minimize, NewDocument, NextTab, OpenFile, OpenFolder, PreviousTab, Quit,
-        Refresh, Rename, ResetTextSize, Save, SaveAs, ShowCommands, ShowFiles, ShowFindings,
-        ShowInFinder, ShowLinks, ShowOutline, ShowProblems, ShowSearch, ShowSettings, SmallerText,
-        SwitchFolder, ToggleFocusMode, TogglePanel, ToggleReview, ToggleSidebar, UndoFileChanges,
-        WINDOW_CONTEXT, Zoom,
+        About, CloseTab, CloseWindow, CopyHtml, CopyPlainText, ExportHtml, ExportPdf, GoToFile,
+        GoToHeading, LargerText, Minimize, NewDocument, NextTab, OpenFile, OpenFolder, PreviousTab,
+        Print, Quit, Refresh, Rename, ResetTextSize, Save, SaveAs, ShowCommands, ShowFiles,
+        ShowFindings, ShowInFinder, ShowLinks, ShowOutline, ShowProblems, ShowSearch, ShowSettings,
+        SmallerText, SwitchFolder, ToggleFocusMode, TogglePanel, ToggleReview, ToggleSidebar,
+        UndoFileChanges, WINDOW_CONTEXT, Zoom,
     },
     environment::Environment,
     model::{
@@ -49,6 +51,22 @@ const DOCUMENT_WIDTH: f32 = 480.;
 const LAST_SAVE_LIMIT: Duration = Duration::from_secs(2);
 /// The name that GPUI uses to show the area for dropped files.
 const DROP_GROUP: &str = "window";
+
+/// The kind of a file that the user exports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    Html,
+    Pdf,
+}
+
+impl ExportFormat {
+    const fn extension(self) -> &'static str {
+        match self {
+            Self::Html => "html",
+            Self::Pdf => "pdf",
+        }
+    }
+}
 
 /// The content of the window.
 pub struct Shell {
@@ -268,61 +286,67 @@ impl Shell {
         })
     }
 
-    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn export(&mut self, format: ExportFormat, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active(cx) else {
             return;
         };
-        let (folder, name) = suggested_file(tab.read(cx), "html");
+        let (folder, name) = suggested_file(tab.read(cx), format.extension());
         let selection = cx.prompt_for_new_path(&folder, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = selection.await {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    this.export_to(&tab, path, window, cx);
+                    this.export_to(&tab, path, format, window, cx);
                 });
             }
         })
         .detach();
     }
 
-    /// Writes a document as a web page.
+    /// Writes a document as a web page or as a PDF file.
     pub fn export_to(
         &mut self,
         tab: &Entity<Tab>,
         path: PathBuf,
+        format: ExportFormat,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tab = tab.read(cx);
-        let page = tab.page().clone();
-        let markdown = tab.editor().read(cx).markdown().clone();
-        let folder = tab.path().parent().map(Path::to_owned).unwrap_or_default();
-        let writing = cx.background_spawn({
-            let path = path.clone();
-            async move {
-                let options = export::HtmlOptions {
-                    images: export::Images::Embedded { folder },
-                    allows_html: false,
-                };
-                let result = export::html_document(&page, &markdown, &options);
-                std::fs::write(&path, result.html)?;
-                Ok::<_, std::io::Error>(result.linked_images.len())
-            }
-        });
+        let page = Self::create_page(tab, format == ExportFormat::Pdf, cx);
+        let title = tab.read(cx).name();
         cx.spawn_in(window, async move |_, cx| {
-            let result = writing.await;
+            let page = page.await;
+            let result = match format {
+                ExportFormat::Html => {
+                    let writing = cx.background_spawn({
+                        let path = path.clone();
+                        async move { std::fs::write(&path, page.html) }
+                    });
+                    writing.await.map_err(|error| error.to_string())
+                }
+                ExportFormat::Pdf => print(&page.html, &title, PrintTarget::Pdf(path.clone()), cx)
+                    .await
+                    .map(|_| ()),
+            };
             let _ = cx.update(|window, cx| {
                 let name = crate::format::name(&path);
-                match result {
-                    Ok(0) => notices::confirm(format!("Exported {name}"), window, cx),
-                    Ok(count) => notices::inform(
+                let images = crate::format::count(page.linked_images.len(), "image");
+                match (result, format) {
+                    (Ok(()), _) if page.linked_images.is_empty() => {
+                        notices::confirm(format!("Exported {name}"), window, cx);
+                    }
+                    (Ok(()), ExportFormat::Html) => notices::inform(
                         format!(
-                            "Exported {name}. The page links to {} that it does not contain",
-                            crate::format::count(count, "image")
+                            "Exported {name}. The page links to {images} that it does not contain"
                         ),
                         window,
                         cx,
                     ),
-                    Err(error) => {
+                    (Ok(()), ExportFormat::Pdf) => notices::inform(
+                        format!("Exported {name}. The file does not contain {images}"),
+                        window,
+                        cx,
+                    ),
+                    (Err(error), _) => {
                         notices::show_error(
                             format!("Stet cannot export {name}"),
                             error,
@@ -334,6 +358,52 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Shows the print dialog of macOS for the active document.
+    fn print(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active(cx) else {
+            return;
+        };
+        let page = Self::create_page(&tab, true, cx);
+        let title = tab.read(cx).name();
+        cx.spawn_in(window, async move |_, cx| {
+            let page = page.await;
+            let result = print(&page.html, &title, PrintTarget::Printer, cx).await;
+            let _ = cx.update(|window, cx| match result {
+                Err(error) => {
+                    notices::show_error(format!("Stet cannot print {title}"), error, window, cx);
+                }
+                Ok(true) if !page.linked_images.is_empty() => {
+                    let images = crate::format::count(page.linked_images.len(), "image");
+                    notices::inform(format!("The pages do not contain {images}"), window, cx);
+                }
+                Ok(_) => {}
+            });
+        })
+        .detach();
+    }
+
+    /// Returns a document as a web page with its images. An offline page makes no requests.
+    fn create_page(tab: &Entity<Tab>, is_offline: bool, cx: &App) -> Task<export::HtmlExport> {
+        let tab = tab.read(cx);
+        let editor = tab.editor().read(cx);
+        let (text, markdown) = (
+            editor.document().text().to_owned(),
+            editor.markdown().clone(),
+        );
+        let path = tab.path().to_owned();
+        cx.background_spawn(async move {
+            // The outline of the document can be older than its text.
+            let page = Page::new(&path, &text, &markdown);
+            let folder = path.parent().map(Path::to_owned).unwrap_or_default();
+            let options = export::HtmlOptions {
+                images: export::Images::Embedded { folder },
+                allows_html: false,
+                is_offline,
+            };
+            export::html_document(&page, &markdown, &options)
+        })
     }
 
     /// Copies the selection, or the complete document without a selection.
@@ -710,7 +780,13 @@ impl Shell {
                     stet_macos::reveal_in_finder(tab.read(cx).path());
                 }
             }))
-            .on_action(cx.listener(|this, _: &ExportHtml, window, cx| this.export(window, cx)))
+            .on_action(cx.listener(|this, _: &ExportHtml, window, cx| {
+                this.export(ExportFormat::Html, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExportPdf, window, cx| {
+                this.export(ExportFormat::Pdf, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Print, window, cx| this.print(window, cx)))
             .on_action(cx.listener(|this, _: &CopyHtml, window, cx| this.copy(true, window, cx)))
             .on_action(cx.listener(|this, _: &CopyPlainText, window, cx| {
                 this.copy(false, window, cx);
@@ -740,6 +816,28 @@ impl Shell {
             .on_action(cx.listener(|this, _: &GoToHeading, window, cx| {
                 this.show_headings(window, cx);
             }))
+    }
+}
+
+/// Prints a page, and returns whether the user did not cancel.
+async fn print(
+    html: &str,
+    title: &str,
+    target: PrintTarget,
+    cx: &mut AsyncWindowContext,
+) -> Result<bool, String> {
+    let (sender, answer) = oneshot::channel();
+    let finish = Box::new(move |result| {
+        // The window can be closed.
+        let _ = sender.send(result);
+    });
+    let started = cx.update(|window, cx| {
+        (Environment::get(cx).print_html)(html, title, window, target, finish);
+    });
+    // Without its window, the command ends as if the user canceled it.
+    match started {
+        Ok(()) => answer.await.unwrap_or(Ok(false)),
+        Err(_) => Ok(false),
     }
 }
 

@@ -117,5 +117,9 @@ blockquote > :last-child { margin-bottom: 0; }
 
 @media print {
   body { max-width: none; padding: 0; }
-  pre, blockquote, table, img { break-inside: avoid; }
+  /* Paper does not scroll. */
+  pre { white-space: pre-wrap; }
+  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+  table { display: table; width: auto; }
+  pre, blockquote, table, tr, img { break-inside: avoid; }
 }

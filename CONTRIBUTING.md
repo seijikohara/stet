@@ -44,7 +44,7 @@ The last command creates a temporary folder with 5,000 files.
 | `crates/stet_core` | Documents, Markdown, edits, folders, and the HTML export. It contains no `unsafe` code, and it does not depend on macOS or GPUI. |
 | `crates/stet_review` | The rules for English and Japanese text. It contains no `unsafe` code, and it does not read Markdown. |
 | `crates/stet_editor` | The view that shows and edits a document |
-| `crates/stet_macos` | The calls to macOS: settings, Finder, file events, spelling, window position, and the question before the app quits. All `unsafe` code is in this crate. |
+| `crates/stet_macos` | The calls to macOS: settings, Finder, file events, spelling, print, window position, and the question before the app quits. All `unsafe` code is in this crate. |
 | `crates/stet` | The app: window, commands, settings, drafts, and the state of the open documents |
 | `script/bundle` | Creates and signs the app bundle |
 | `script/third-party-licenses` | Collects the licenses of the dependencies for the app bundle |
@@ -69,6 +69,7 @@ These modules contain the most important decisions:
 | `stet_review/src/japanese.rs`, `style.rs`, `width.rs` | The rules for Japanese sentences |
 | `stet_editor/src/block.rs` | Decides which Markdown signs are visible, and places the text |
 | `stet_editor/src/flow.rs` | Keeps the positions of the blocks, and draws only the visible ones |
+| `stet_macos/src/print.rs` | Draws an exported page with WebKit, and prints it or writes a PDF file |
 | `stet/src/model/tab.rs` | Saves a document, and reacts to changes by other apps |
 | `stet/src/model/saving.rs` | Saves the documents before a command closes, moves, or deletes them |
 | `stet/src/model/workspace/changes.rs` | Changes many files, and restores them in one step |

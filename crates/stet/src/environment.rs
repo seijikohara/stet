@@ -5,8 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{App, Global};
-use stet_macos::Misspelling;
+use gpui_kit::{App, Global, Window};
+use stet_macos::{Misspelling, PrintTarget};
 
 /// The folder below `~/Library/Application Support`.
 const SUPPORT_FOLDER: &str = "Library/Application Support/Stet";
@@ -22,6 +22,9 @@ pub struct Environment {
     pub trash: fn(&Path) -> Result<(), String>,
     /// Copies a formatted text and its plain form.
     pub copy_html: fn(&str, &str),
+    /// Prints a page with a title, or writes it to a PDF file. The function receives
+    /// `false` if the user cancels.
+    pub print_html: fn(&str, &str, &Window, PrintTarget, PrintAnswer),
     /// Searches for unknown words, and passes them to the function on another thread.
     pub check_spelling: fn(&str, SpellingAnswer),
     /// Returns the words that a writer can mean with a word in a language.
@@ -30,6 +33,9 @@ pub struct Environment {
 
 /// Receives the unknown words of a text.
 pub type SpellingAnswer = Box<dyn FnOnce(Vec<Misspelling>) + Send>;
+
+/// Receives the result of the print command.
+pub type PrintAnswer = Box<dyn FnOnce(Result<bool, String>)>;
 
 impl Global for Environment {}
 
@@ -43,6 +49,9 @@ impl Environment {
             watches_files: true,
             trash: stet_macos::move_to_trash,
             copy_html: stet_macos::copy_html,
+            print_html: |html, title, window, target, finish| {
+                stet_macos::print_html(html, title, window, target, finish);
+            },
             check_spelling: |text, finish| stet_macos::check_spelling(text, finish),
             guess_words: stet_macos::guess_words,
         });
@@ -55,6 +64,7 @@ impl Environment {
             watches_files: false,
             trash: |file| std::fs::remove_file(file).map_err(|error| error.to_string()),
             copy_html: |_, _| {},
+            print_html: |_, _, _, _, finish| finish(Ok(false)),
             check_spelling: |_, finish| finish(Vec::new()),
             guess_words: |_, _| Vec::new(),
         });

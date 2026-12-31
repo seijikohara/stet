@@ -15,6 +15,10 @@ use crate::{
 
 const STYLE_SHEET: &str = include_str!("style.css");
 
+/// Prevents scripts and requests. The styles and the images inside the page stay visible.
+const OFFLINE_POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" \
+     content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">\n";
+
 /// The schemes that cannot start a program.
 const SAFE_SCHEMES: [&str; 4] = ["http", "https", "mailto", "tel"];
 
@@ -59,8 +63,13 @@ pub(super) fn document(page: &Page, markdown: &Markdown, options: &HtmlOptions) 
     } else {
         ("", "Contents")
     };
+    let policy = if options.is_offline {
+        OFFLINE_POLICY
+    } else {
+        ""
+    };
     writer.html = format!(
-        "<!DOCTYPE html>\n<html{language}>\n<head>\n<meta charset=\"utf-8\">\n\
+        "<!DOCTYPE html>\n<html{language}>\n<head>\n<meta charset=\"utf-8\">\n{policy}\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <title>{}</title>\n<style>\n{STYLE_SHEET}</style>\n</head>\n<body>\n",
         escaped(&page.title)
@@ -917,6 +926,21 @@ mod tests {
             export.linked_images,
             ["gone.png", "https://a.example/c.png", "secret.txt"]
         );
+    }
+
+    #[test]
+    fn an_offline_page_prevents_requests() {
+        const POLICY: &str = "default-src 'none'; img-src data:";
+        let offline = HtmlOptions {
+            is_offline: true,
+            ..HtmlOptions::default()
+        };
+        let html = export("![a](https://a.example/a.png)", &offline).html;
+        // A later policy would not apply to the parts before it.
+        let (head, _) = html.split_once("<title>").unwrap();
+        assert!(head.contains(POLICY));
+        let html = export("a", &HtmlOptions::default()).html;
+        assert!(!html.contains(POLICY));
     }
 
     #[test]

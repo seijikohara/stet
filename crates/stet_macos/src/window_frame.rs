@@ -32,16 +32,9 @@ pub struct WindowFrame {
 impl WindowFrame {
     /// Returns `None` if `window` has no AppKit window, for example in a test.
     pub fn new(window: &impl HasWindowHandle) -> Option<Self> {
-        let main_thread = MainThreadMarker::new()?;
-        let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
-            return None;
-        };
-        // SAFETY: The handle contains a pointer to the view of an open window.
-        // This code runs on the main thread, which owns the view.
-        let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
         Some(Self {
-            window: view.window()?,
-            main_thread,
+            window: app_kit_window(window)?,
+            main_thread: MainThreadMarker::new()?,
         })
     }
 
@@ -72,6 +65,19 @@ impl WindowFrame {
     pub fn show(&self) {
         self.window.makeKeyAndOrderFront(None);
     }
+}
+
+/// Returns the AppKit window behind a window of the user interface framework, or `None`
+/// on another thread than the main one.
+pub(crate) fn app_kit_window(window: &impl HasWindowHandle) -> Option<Retained<NSWindow>> {
+    MainThreadMarker::new()?;
+    let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    // SAFETY: The handle contains a pointer to the view of an open window.
+    // This code runs on the main thread, which owns the view.
+    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    view.window()
 }
 
 /// Reads the position and the size from four numbers.

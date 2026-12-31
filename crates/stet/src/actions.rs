@@ -51,6 +51,10 @@ actions!(
         ShowInFinder,
         /// Writes the document as a web page.
         ExportHtml,
+        /// Writes the document as a PDF file.
+        ExportPdf,
+        /// Prints the document.
+        Print,
         /// Copies the document or the selection with its formats.
         CopyHtml,
         /// Copies the document or the selection without marks.
@@ -157,6 +161,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-cmd-s", SaveAs, window),
         KeyBinding::new("alt-cmd-r", ShowInFinder, window),
         KeyBinding::new("shift-cmd-e", ExportHtml, window),
+        // Command-P opens a document, as in other editors.
+        KeyBinding::new("alt-cmd-p", Print, window),
         KeyBinding::new("alt-cmd-c", CopyHtml, window),
         KeyBinding::new("cmd-w", CloseTab, window),
         KeyBinding::new("shift-cmd-w", CloseWindow, window),
@@ -253,8 +259,11 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Show in Finder", ShowInFinder),
                 MenuItem::separator(),
                 MenuItem::action("Export as HTML…", ExportHtml),
+                MenuItem::action("Export as PDF…", ExportPdf),
                 MenuItem::action("Copy as HTML", CopyHtml),
                 MenuItem::action("Copy as Plain Text", CopyPlainText),
+                MenuItem::separator(),
+                MenuItem::action("Print…", Print),
                 MenuItem::separator(),
                 MenuItem::action("Close Document", CloseTab),
                 MenuItem::action("Close Window", CloseWindow),
