@@ -23,7 +23,9 @@ anyhow = "1"
 base64 = "0.23"
 block2 = "0.6"
 chardetng = "1"
-encoding_rs = "0.8"
+# Without the feature, the encoder compares each kanji with a complete table. A save then
+# needs a long time in a long document.
+encoding_rs = { version = "0.8", features = ["fast-kanji-encode"] }
 env_logger = "0.11"
 futures-channel = "0.3"
 icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
