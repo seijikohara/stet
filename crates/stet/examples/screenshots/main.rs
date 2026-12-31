@@ -165,6 +165,15 @@ const OTHER: &[(&str, Act)] = &[
         scene.press("cmd-2")?;
         scene.write("schedule")
     }),
+    ("other-uncertain-search", |scene| {
+        // The bytes are `店名` in EUC-JP. The other pictures do not need the file.
+        let path = scene.folder.join("docs/uncertain.md");
+        std::fs::write(&path, b"\xC5\xB9\xCC\xBE")?;
+        scene.press("cmd-r cmd-2")?;
+        scene.write("schedule")?;
+        std::fs::remove_file(path)?;
+        Ok(())
+    }),
     ("other-replace-in-folder", |scene| {
         scene.open("docs/start.md", "Tidewater runs")?;
         scene.press("cmd-2")?;

@@ -422,3 +422,34 @@ fn the_app_forgets_the_encodings_of_files_that_are_gone(cx: &mut TestAppContext)
     let known: Vec<_> = known.into_iter().map(|known| known.path).collect();
     assert_eq!(known, paths[1..]);
 }
+
+#[gpui_kit::test]
+fn the_search_names_the_number_of_the_other_documents(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("a.md", ROMANIAN), ("b.md", "Two.\n")]);
+    let omission = |scene: &mut Scene<'_>| {
+        scene.act(|window, _| {
+            let button = window.try_find("uncertain-documents")?;
+            button.label().map(str::to_owned)
+        })
+    };
+    scene.press("shift-cmd-f");
+    assert_eq!(omission(&mut scene), None, "without a search");
+    scene.input("job");
+    let expected = "Stet did not search 1 document, because its encoding is uncertain.";
+    assert_eq!(omission(&mut scene).as_deref(), Some(expected));
+    fs::write(scene.path("c.md"), encoded(HALF_WIDTH, Encoding::ShiftJis)).unwrap();
+    scene.press("cmd-r");
+    let expected = "Stet did not search 2 documents, because their encoding is uncertain.";
+    assert_eq!(omission(&mut scene).as_deref(), Some(expected));
+    fs::remove_file(scene.path("c.md")).unwrap();
+    scene.press("cmd-r");
+    // The button opens the list of the documents.
+    scene.click("uncertain-documents");
+    scene.press("down enter");
+    assert!(scene.asks());
+    scene.click(("encoding", ROMANIAN_CHOICE));
+    assert_eq!(scene.names(), ["a.md"]);
+    scene.press("shift-cmd-f");
+    assert_eq!(omission(&mut scene), None, "after the selection");
+    scene.act(|window, _| assert!(window.try_find("replace-in-folder").is_some()));
+}

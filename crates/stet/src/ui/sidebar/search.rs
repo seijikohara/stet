@@ -20,6 +20,7 @@ use stet_core::{
 };
 
 use crate::{
+    actions::{ShowProblems, dispatch},
     assets::IconName,
     format,
     model::{Workspace, WorkspaceEvent, workspace::Target},
@@ -173,6 +174,23 @@ impl Search {
             format!("The first {}", format::count(count, "line"))
         })
     }
+
+    /// Returns how many documents the search left out, because it does not know their
+    /// encoding.
+    fn omission(&self, cx: &App) -> Option<String> {
+        let Some(Ok(_)) = &self.results else {
+            return None;
+        };
+        let problems = self.workspace.read(cx).index()?.problems().iter();
+        let count = problems.filter(|problem| problem.is_uncertain).count();
+        let owner = if count == 1 { "its" } else { "their" };
+        (count > 0).then(|| {
+            format!(
+                "Stet did not search {}, because {owner} encoding is uncertain.",
+                format::count(count, "document")
+            )
+        })
+    }
 }
 
 impl Rows for Search {
@@ -319,6 +337,20 @@ impl Render for Search {
                                     .label("Replace…")
                                     .on_click(replace)
                             }))
+                    }))
+                    .children(self.omission(cx).map(|omission| {
+                        // The label of a button has one line, and the sidebar is narrow.
+                        let text = caption(omission.clone(), cx).w_full().whitespace_normal();
+                        Button::new("uncertain-documents")
+                            .ghost()
+                            .xsmall()
+                            .w_full()
+                            .h_auto()
+                            .px_2()
+                            .py_0p5()
+                            .accessibility_label(omission)
+                            .child(text)
+                            .on_click(dispatch(ShowProblems))
                     })),
             )
             .child(match content {
