@@ -12,7 +12,8 @@
 //! 5. For text that is not on the disk yet, make a [`Page`], and pass it to
 //!    [`Index::broken_links_in`].
 //! 6. Before the user renames a file, call [`Index::rename`], show the edits, and call
-//!    [`Rename::apply`]. Save the open documents first.
+//!    [`Rename::apply`]. Save the open documents first. [`Renamed::undo`] takes the rename
+//!    back.
 //! 7. Before the user replaces text in all files, call [`Index::replace`], show the lines,
 //!    and call [`FileReplacement::apply`]. The [`FileChange`] can undo the change.
 //!
@@ -51,6 +52,7 @@ mod destination;
 mod excerpt;
 mod finder;
 mod front_matter;
+mod html;
 mod index;
 mod page;
 mod rename;
@@ -73,7 +75,7 @@ pub use self::{
     finder::FoundFile,
     index::{Backlink, File, FileKind, Index, Problem, TagCount},
     page::{Heading, Page, PageLink, Tag, headings},
-    rename::{FileEdit, Rename, RenameFailure},
+    rename::{FileEdit, Rename, RenameFailure, Renamed},
     replace::FileReplacement,
     resolve::Destination,
     search::{FileMatches, Pattern, SearchQuery, SearchResults},

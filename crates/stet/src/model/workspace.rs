@@ -16,13 +16,12 @@ use stet_core::{
     Control, Error,
     document::Contents,
     export,
-    library::{
-        BrokenLink, Destination, FileChange, FileKind, Index, Library, Rename, RenameFailure,
-    },
+    library::{BrokenLink, Destination, FileKind, Index, Library, Rename, RenameFailure, Renamed},
     markdown::Link,
 };
 use stet_macos::FolderWatcher;
 
+use self::changes::LastChange;
 use super::{
     after_save,
     kept::Kept,
@@ -102,8 +101,8 @@ pub struct Workspace {
     watcher: Option<FolderWatcher>,
     /// The changed files that the app did not read yet.
     changed: Vec<PathBuf>,
-    /// The changes of the last command that changed many files.
-    last_changes: Vec<FileChange>,
+    /// The last command that changed files of the folder.
+    last_change: Option<LastChange>,
     refresh: Task<()>,
     /// Reads the changed files if the changes have no pause.
     latest_refresh: Task<()>,
@@ -156,7 +155,7 @@ impl Workspace {
             control: Control::default(),
             watcher,
             changed: Vec::new(),
-            last_changes: Vec::new(),
+            last_change: None,
             refresh: Task::ready(()),
             latest_refresh: Task::ready(()),
             is_restoring: false,
@@ -695,69 +694,97 @@ impl Workspace {
 
     /// Gives a file another name, and changes the links to it.
     pub fn rename(&mut self, rename: Rename, window: &Window, cx: &mut Context<Self>) {
+        let Rename { from, to, .. } = rename;
+        let paths = (from.clone(), to.clone());
+        self.move_file(paths, false, window, cx, move |library, saved| {
+            rename_file(library, saved, &from, &to)
+        });
+    }
+
+    /// Restores the name of a file, and the links to it.
+    fn undo_rename(&mut self, renamed: Arc<Renamed>, window: &Window, cx: &mut Context<Self>) {
+        let paths = (renamed.to.clone(), renamed.from.clone());
+        self.move_file(paths, true, window, cx, move |_, _| renamed.undo());
+    }
+
+    /// Saves the documents, and then moves a file from one path to another with
+    /// `operation`. The second argument of `operation` contains the saved files.
+    fn move_file(
+        &mut self,
+        (from, to): (PathBuf, PathBuf),
+        is_undo: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+        operation: impl FnOnce(&Library, &[PathBuf]) -> Result<Renamed, RenameFailure> + Send + 'static,
+    ) {
         let Some(library) = self.library.clone() else {
             return;
         };
         // Every document of the folder can have a new link that the plan does not contain.
         let tabs = self.files_in(library.index().root(), cx);
-        after_save(tabs.clone(), window, cx, move |this, is_saved, _, cx| {
-            if is_saved {
-                this.rename_saved(library, rename, tabs, cx);
-            } else {
-                let title = format!("Stet cannot rename {}", format::name(&rename.from));
+        after_save(tabs.clone(), window, cx, move |_, is_saved, _, cx| {
+            if !is_saved {
+                let title = format!("Stet cannot rename {}", format::name(&from));
                 Self::explain_problem(title, &tabs, cx);
+                return;
             }
+            let saved: Vec<PathBuf> = tabs
+                .iter()
+                .map(|tab| tab.read(cx).path().to_owned())
+                .collect();
+            for tab in &tabs {
+                tab.update(cx, Tab::hold);
+            }
+            let moving = cx.background_spawn({
+                let library = library.clone();
+                async move { operation(&library, &saved) }
+            });
+            cx.spawn(async move |this, cx| {
+                let result = moving.await;
+                let _ = this.update(cx, |this, cx| {
+                    let (renamed, error) = match result {
+                        Ok(renamed) => (Some(renamed), None),
+                        Err(failure) => {
+                            let explanation = failure.to_string();
+                            (failure.renamed, Some(explanation))
+                        }
+                    };
+                    let mut changed = vec![from.clone(), to.clone()];
+                    if let Some(renamed) = renamed {
+                        changed.extend(renamed.changes.iter().map(|change| change.path.clone()));
+                        this.follow_move(&from, &to, cx);
+                        this.last_change =
+                            (!is_undo).then(|| LastChange::Rename(Arc::new(renamed)));
+                    }
+                    for tab in tabs {
+                        tab.update(cx, Tab::release);
+                    }
+                    this.show_index(&library, cx);
+                    this.files_changed(changed, cx);
+                    let (old, new) = (format::name(&from), format::name(&to));
+                    match error {
+                        Some(error) => this.fail(format!("Stet cannot rename {old}"), &error, cx),
+                        None if is_undo => {
+                            this.report(format!("Restored the name {new}"), None, cx);
+                        }
+                        None => this.report(format!("Renamed {old} to {new}"), None, cx),
+                    }
+                });
+            })
+            .detach();
         });
     }
 
-    fn rename_saved(
-        &mut self,
-        library: Arc<Library>,
-        rename: Rename,
-        held: Vec<Entity<Tab>>,
-        cx: &mut Context<Self>,
-    ) {
-        let Rename { from, to, .. } = rename;
-        let saved: Vec<PathBuf> = held
-            .iter()
-            .map(|tab| tab.read(cx).path().to_owned())
-            .collect();
-        for tab in &held {
-            tab.update(cx, Tab::hold);
-        }
-        let renaming = cx.background_spawn({
-            let (library, from, to) = (library.clone(), from.clone(), to.clone());
-            async move { rename_file(&library, &saved, &from, &to) }
+    /// Changes the paths of the open documents and of the session after a move.
+    fn follow_move(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        self.kept.update(cx, |kept, cx| {
+            kept.rename(from, to);
+            cx.notify();
         });
-        cx.spawn(async move |this, cx| {
-            let result = renaming.await;
-            let _ = this.update(cx, |this, cx| {
-                let (is_moved, changed) = match &result {
-                    Ok(changed) => (true, changed.clone()),
-                    Err(failure) => (failure.is_moved, failure.changed.clone()),
-                };
-                if is_moved {
-                    this.kept.update(cx, |kept, cx| {
-                        kept.rename(&from, &to);
-                        cx.notify();
-                    });
-                    for tab in this.tabs() {
-                        tab.update(cx, |tab, cx| tab.moved(&from, &to, cx));
-                    }
-                    this.save_session(cx);
-                }
-                for tab in held {
-                    tab.update(cx, Tab::release);
-                }
-                this.show_index(&library, cx);
-                this.files_changed([vec![from.clone(), to], changed].concat(), cx);
-                if let Err(failure) = result {
-                    let title = format!("Stet cannot rename {}", format::name(&from));
-                    this.fail(title, &failure, cx);
-                }
-            });
-        })
-        .detach();
+        for tab in self.tabs() {
+            tab.update(cx, |tab, cx| tab.moved(from, to, cx));
+        }
+        self.save_session(cx);
     }
 
     /// Returns the open documents in a folder, or the open document of a file. A draft is
@@ -944,14 +971,13 @@ fn rename_file(
     saved: &[PathBuf],
     from: &Path,
     to: &Path,
-) -> Result<Vec<PathBuf>, RenameFailure> {
+) -> Result<Renamed, RenameFailure> {
     let control = Control::default();
     let plan = library
         .update(saved, &control)
         .and_then(|_| library.index().rename(from, to, &control));
     plan.map_err(|error| RenameFailure {
-        is_moved: false,
-        changed: Vec::new(),
+        renamed: None,
         error,
     })?
     .apply()

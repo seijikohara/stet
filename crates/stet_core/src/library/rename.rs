@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{Destination, FileKind, Index, Page, index::is_same_path};
+use super::{Destination, FileChange, FileKind, Index, Page, index::is_same_path};
 use crate::{
     Control, Error,
     document::{Contents, Replacement},
@@ -36,13 +36,22 @@ pub struct FileEdit {
     page: Arc<Page>,
 }
 
-/// Explains why [`Rename::apply`] stopped.
+/// A finished rename. [`Renamed::undo`] takes it back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Renamed {
+    /// The path before the move.
+    pub from: PathBuf,
+    /// The path after the move.
+    pub to: PathBuf,
+    /// The changes of the links. The paths are the ones after the move.
+    pub changes: Vec<FileChange>,
+}
+
+/// Explains why [`Rename::apply`] or [`Renamed::undo`] stopped.
 #[derive(Debug, thiserror::Error)]
 pub struct RenameFailure {
-    /// Whether the file or the folder has the new name.
-    pub is_moved: bool,
-    /// The pages with new links. The paths are the ones after the move.
-    pub changed: Vec<PathBuf>,
+    /// The part of the operation that is complete, or `None` when nothing changed.
+    pub renamed: Option<Renamed>,
     /// The reason.
     #[source]
     pub error: Error,
@@ -51,12 +60,14 @@ pub struct RenameFailure {
 impl fmt::Display for RenameFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}", self.error)?;
-        if self.is_moved {
-            let count = self.changed.len();
+        if let Some(renamed) = &self.renamed {
+            let count = renamed.changes.len();
             let noun = if count == 1 { "file" } else { "files" };
+            let name = renamed.to.file_name().unwrap_or_default();
             write!(
                 formatter,
-                ". The file has its new name, and Stet changed the links in {count} {noun}"
+                ". The name is {}, and Stet changed the links in {count} {noun}",
+                name.display()
             )?;
         }
         Ok(())
@@ -68,7 +79,8 @@ impl Index {
     /// another. The function does not change the disk.
     ///
     /// The result contains the links to the moved files, and the relative links in the
-    /// moved pages. A link that refers to the same file after the move stays the same.
+    /// moved pages. It includes `<a href>` and `<img src>`. A link that refers to the same
+    /// file after the move stays the same.
     ///
     /// # Errors
     ///
@@ -80,6 +92,7 @@ impl Index {
             let mut replacements = page
                 .links
                 .iter()
+                .chain(&page.html_links)
                 .filter_map(|link| {
                     let before = self.locate(path, link.kind, &link.target);
                     let old = local_path(before.destination)?;
@@ -144,8 +157,7 @@ fn local_path(destination: Destination) -> Option<PathBuf> {
 }
 
 impl Rename {
-    /// Moves the file or the folder, and changes the links on the disk. Returns the
-    /// changed pages with their paths after the move.
+    /// Moves the file or the folder, and changes the links on the disk.
     ///
     /// The function first checks all files, so most failures change nothing.
     ///
@@ -158,59 +170,83 @@ impl Rename {
     ///   the library, and call [`Index::rename`] again.
     /// - [`Error::Read`], [`Error::Move`], or [`Error::Write`] when the operating
     ///   system refuses the step.
-    pub fn apply(&self) -> Result<Vec<PathBuf>, RenameFailure> {
-        let mut failure = RenameFailure {
-            is_moved: false,
-            changed: Vec::new(),
-            error: Error::Canceled,
-        };
-        match self.run(&mut failure.is_moved, &mut failure.changed) {
-            Ok(()) => Ok(failure.changed),
-            Err(error) => Err(RenameFailure { error, ..failure }),
-        }
-    }
-
-    fn run(&self, is_moved: &mut bool, changed: &mut Vec<PathBuf>) -> Result<(), Error> {
-        let pages = self
-            .edits
-            .iter()
-            .map(|edit| {
-                let contents = Contents::read(&edit.path)?;
-                if contents.text() == edit.page.text {
-                    Ok((edit, contents))
-                } else {
-                    Err(Error::ChangedOnDisk(edit.path.to_path_buf()))
-                }
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        self.move_file()?;
-        *is_moved = true;
-        for (edit, contents) in pages {
-            let path = moved(&edit.path, &self.from, &self.to);
-            let mut new = contents.clone();
-            new.replace(&edit.replacements);
-            new.write(&path, Some(&contents))?;
-            changed.push(path);
-        }
-        Ok(())
-    }
-
-    fn move_file(&self) -> Result<(), Error> {
-        let failed = |source| Error::Move {
-            path: self.from.clone(),
-            source,
-        };
-        let old = fs::symlink_metadata(&self.from).map_err(failed)?;
-        match fs::symlink_metadata(&self.to) {
-            // The new name can differ only in the case of its letters.
-            Ok(new) if (new.dev(), new.ino()) != (old.dev(), old.ino()) => {
-                return Err(Error::AlreadyExists(self.to.clone()));
+    pub fn apply(&self) -> Result<Renamed, RenameFailure> {
+        let changes = self.edits.iter().map(|edit| {
+            let contents = Contents::read(&edit.path)?;
+            if contents.text() != edit.page.text {
+                return Err(Error::ChangedOnDisk(edit.path.to_path_buf()));
             }
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(error)),
-            _ => {}
-        }
-        fs::rename(&self.from, &self.to).map_err(failed)
+            let path = edit.path.to_path_buf();
+            Ok(FileChange::new(path, contents, &edit.replacements))
+        });
+        let changes = changes.collect::<Result<Vec<_>, _>>();
+        changes
+            .map_err(|error| RenameFailure {
+                renamed: None,
+                error,
+            })
+            .and_then(|changes| move_files(&self.from, &self.to, changes))
     }
+}
+
+impl Renamed {
+    /// Moves the file or the folder back, and restores the old links.
+    ///
+    /// The function first checks that no file with new links changed after the rename. The
+    /// other files keep their text.
+    ///
+    /// # Errors
+    ///
+    /// The errors are the same as for [`Rename::apply`].
+    pub fn undo(&self) -> Result<Self, RenameFailure> {
+        let changes = self.changes.iter().map(FileChange::reversed).collect();
+        move_files(&self.to, &self.from, changes)
+    }
+}
+
+/// Checks the files, moves one file or folder, and then changes the files. The paths of
+/// `changes` are the ones before the move.
+fn move_files(from: &Path, to: &Path, changes: Vec<FileChange>) -> Result<Renamed, RenameFailure> {
+    let checked = changes.iter().try_for_each(FileChange::check);
+    checked
+        .and_then(|()| move_file(from, to))
+        .map_err(|error| RenameFailure {
+            renamed: None,
+            error,
+        })?;
+    let mut renamed = Renamed {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        changes: Vec::new(),
+    };
+    for mut change in changes {
+        change.path = moved(&change.path, from, to);
+        if let Err(error) = change.apply() {
+            return Err(RenameFailure {
+                renamed: Some(renamed),
+                error,
+            });
+        }
+        renamed.changes.push(change);
+    }
+    Ok(renamed)
+}
+
+fn move_file(from: &Path, to: &Path) -> Result<(), Error> {
+    let failed = |source| Error::Move {
+        path: from.to_owned(),
+        source,
+    };
+    let old = fs::symlink_metadata(from).map_err(failed)?;
+    match fs::symlink_metadata(to) {
+        // The new name can differ only in the case of its letters.
+        Ok(new) if (new.dev(), new.ino()) != (old.dev(), old.ino()) => {
+            return Err(Error::AlreadyExists(to.to_owned()));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(error)),
+        _ => {}
+    }
+    fs::rename(from, to).map_err(failed)
 }
 
 #[cfg(test)]
@@ -320,6 +356,37 @@ mod tests {
     }
 
     #[test]
+    fn changes_the_links_in_html() {
+        let folder = Folder::new(&[
+            (
+                "a.md",
+                "<p align=\"center\">\n<img src=\"img/x.png\" width=\"3\">\n\
+                 <a href='b%20c.md?x=1&amp;y=2#d'>b</a>\n</p>\n\n\
+                 Text <a href=img/x.png>x</a> <a href=\"https://x.example/img/x.png\">y</a>\n\n\
+                 `<img src=\"img/x.png\">` <!-- <img src=\"img/x.png\"> -->\n",
+            ),
+            ("b c.md", "<a href=\"a.md\">a</a> [a](a.md)\n"),
+            ("img/x.png", ""),
+        ]);
+        rename(&folder, "img", "it's & more").apply().unwrap();
+        rename(&folder, "b c.md", "sub.md").apply().unwrap();
+        assert_eq!(
+            folder.read("a.md"),
+            "<p align=\"center\">\n<img src=\"it%27s%20%26%20more/x.png\" width=\"3\">\n\
+             <a href='sub.md?x=1&amp;y=2#d'>b</a>\n</p>\n\n\
+             Text <a href=it%27s%20%26%20more/x.png>x</a> \
+             <a href=\"https://x.example/img/x.png\">y</a>\n\n\
+             `<img src=\"img/x.png\">` <!-- <img src=\"img/x.png\"> -->\n"
+        );
+        fs::create_dir(folder.path("deep")).unwrap();
+        rename(&folder, "sub.md", "deep/sub.md").apply().unwrap();
+        assert_eq!(
+            folder.read("deep/sub.md"),
+            "<a href=\"../a.md\">a</a> [a](../a.md)\n"
+        );
+    }
+
+    #[test]
     fn a_short_name_gets_a_folder_when_it_is_not_enough() {
         let folder = Folder::new(&[("a.md", "[[c]]"), ("b.md", ""), ("x/c.md", "")]);
         // After the move, two pages have the name `b`.
@@ -332,13 +399,13 @@ mod tests {
         let folder = Folder::new(&[("a.md", ""), ("b.md", "[a](a.md)"), ("c.md", "")]);
         let failure = rename(&folder, "a.md", "c.md").apply().unwrap_err();
         assert!(matches!(failure.error, Error::AlreadyExists(_)));
-        assert!(!failure.is_moved);
+        assert!(failure.renamed.is_none());
 
         let plan = rename(&folder, "a.md", "d.md");
         folder.write("b.md", "changed [a](a.md)");
         let failure = plan.apply().unwrap_err();
         assert!(matches!(failure.error, Error::ChangedOnDisk(_)));
-        assert!(folder.path("a.md").exists() && failure.changed.is_empty());
+        assert!(folder.path("a.md").exists() && failure.renamed.is_none());
 
         let failure = rename(&folder, "a.md", "none/a.md").apply().unwrap_err();
         assert!(matches!(failure.error, Error::Move { .. }));
@@ -355,22 +422,54 @@ mod tests {
         let read_only = fs::Permissions::from_mode(0o444);
         fs::set_permissions(folder.path("b.md"), read_only).unwrap();
         let failure = rename(&folder, "a.md", "z.md").apply().unwrap_err();
-        assert!(failure.is_moved);
-        assert_eq!(failure.changed, [folder.path("z.md")]);
+        let renamed = failure.renamed.as_ref().unwrap();
+        assert_eq!(renamed.changes.len(), 1);
+        assert_eq!(renamed.changes[0].path, folder.path("z.md"));
         assert!(
             matches!(&failure.error, Error::Write { path, .. } if *path == folder.path("b.md"))
         );
-        assert!(failure.to_string().ends_with("changed the links in 1 file"));
-        let failure = RenameFailure {
-            changed: vec![PathBuf::new(); 2],
-            ..failure
-        };
-        assert!(
-            failure
-                .to_string()
-                .ends_with("changed the links in 2 files")
-        );
+        let message = failure.to_string();
+        assert!(message.ends_with("The name is z.md, and Stet changed the links in 1 file"));
         assert_eq!(folder.read("c.md"), "[a](a.md)");
+        // The undo also works for the finished part.
+        renamed.undo().unwrap();
+        assert_eq!(folder.read("a.md"), "[self](a.md)");
+        assert!(!folder.path("z.md").exists());
+    }
+
+    #[test]
+    fn undo_restores_the_name_and_the_links() {
+        let files = [
+            ("a.md", "[b](docs/b.md) <a href=\"docs/b.md\">b</a>\r\n"),
+            ("docs/b.md", "[a](../a.md)\r\n"),
+        ];
+        let folder = Folder::new(&files);
+        let renamed = rename(&folder, "docs", "deep").apply().unwrap();
+        assert_eq!(renamed.changes.len(), 1);
+        // The moved file has other text, but no other link.
+        folder.write("deep/b.md", "[a](../a.md) and more");
+        renamed.undo().unwrap();
+        assert_eq!(folder.read("a.md"), files[0].1);
+        assert_eq!(folder.read("docs/b.md"), "[a](../a.md) and more");
+        assert!(!folder.path("deep").exists());
+    }
+
+    #[test]
+    fn undo_changes_nothing_after_a_later_change() {
+        let folder = Folder::new(&[("a.md", ""), ("b.md", "[a](a.md)"), ("c.md", "[a](a.md)")]);
+        let renamed = rename(&folder, "a.md", "z.md").apply().unwrap();
+        folder.write("c.md", "[a](z.md) and more");
+        let failure = renamed.undo().unwrap_err();
+        assert!(matches!(failure.error, Error::ChangedOnDisk(_)));
+        assert!(failure.renamed.is_none() && folder.path("z.md").exists());
+        assert_eq!(folder.read("b.md"), "[a](z.md)");
+
+        folder.write("c.md", "[a](z.md)");
+        // Another file has the old name.
+        folder.write("a.md", "other");
+        let failure = renamed.undo().unwrap_err();
+        assert!(matches!(failure.error, Error::AlreadyExists(_)));
+        assert_eq!(folder.read("a.md"), "other");
     }
 
     #[test]

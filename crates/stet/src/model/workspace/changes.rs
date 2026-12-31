@@ -1,11 +1,15 @@
 //! The commands that change many files, and their common undo.
 
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Window};
 use stet_core::{
     Error,
-    library::{FileChange, FileReplacement},
+    library::{FileChange, FileReplacement, Renamed},
 };
 
 use super::{Workspace, WorkspaceEvent};
@@ -13,6 +17,13 @@ use crate::{format, model::Tab};
 
 /// A message names this number of files that the app skipped.
 const SKIPPED_LIMIT: usize = 3;
+
+/// A command that [`Workspace::undo_changes`] can take back.
+#[derive(Debug)]
+pub(super) enum LastChange {
+    Files(Vec<FileChange>),
+    Rename(Arc<Renamed>),
+}
 
 /// The result of a command that changed many files.
 #[derive(Debug, Default)]
@@ -74,7 +85,7 @@ impl Workspace {
 
     /// Returns whether [`Workspace::undo_changes`] has an effect.
     pub fn can_undo_changes(&self) -> bool {
-        !self.last_changes.is_empty()
+        self.last_change.is_some()
     }
 
     /// Replaces text in the files that the user selected. A document with unsaved text
@@ -118,18 +129,36 @@ impl Workspace {
                 )
             };
             let explanation = outcome.explanation();
-            this.last_changes = outcome.changes;
+            this.last_change =
+                (!outcome.changes.is_empty()).then_some(LastChange::Files(outcome.changes));
             this.report(title, explanation, cx);
         });
     }
 
-    /// Restores the files that the last command changed. A file with a later change stays
-    /// as it is.
+    /// Takes back the last rename, or the last replacement in the folder.
     pub fn undo_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.last_change.take() {
+            Some(LastChange::Files(changes)) => self.restore_files(changes, window, cx),
+            Some(LastChange::Rename(renamed)) => {
+                // The user can try again after a failure that changed nothing.
+                self.last_change = Some(LastChange::Rename(Arc::clone(&renamed)));
+                self.undo_rename(renamed, window, cx);
+            }
+            None => {}
+        }
+    }
+
+    /// Restores files. A file with a later change stays as it is.
+    fn restore_files(
+        &mut self,
+        changes: Vec<FileChange>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         const REASON: &str = "has later changes";
         let mut outcome = Outcome::default();
         let mut operations = Vec::new();
-        for change in std::mem::take(&mut self.last_changes) {
+        for change in changes {
             let Some(tab) = self.unsaved_tab(&change.path, cx) else {
                 let path = change.path.clone();
                 let undo = move || change.undo().map(|()| change);
@@ -165,7 +194,7 @@ impl Workspace {
     /// write their files at the same time.
     fn change_files(
         &self,
-        operations: Vec<(std::path::PathBuf, Operation)>,
+        operations: Vec<(PathBuf, Operation)>,
         mut outcome: Outcome,
         reason: &'static str,
         cx: &mut Context<Self>,
@@ -197,7 +226,12 @@ impl Workspace {
         .detach();
     }
 
-    fn report(&self, title: String, explanation: Option<SharedString>, cx: &mut Context<Self>) {
+    pub(super) fn report(
+        &self,
+        title: String,
+        explanation: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         cx.emit(WorkspaceEvent::FilesChanged {
             title: title.into(),
             explanation,

@@ -38,6 +38,26 @@ impl FileChange {
         }
     }
 
+    /// Returns the change that takes this one back.
+    pub(super) fn reversed(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            old: self.new.clone(),
+            new: self.old.clone(),
+            back: new_ranges(&self.back)
+                .zip(&self.back)
+                .map(|(range, replacement)| {
+                    Replacement::new(range, &self.new.text()[replacement.range.clone()])
+                })
+                .collect(),
+        }
+    }
+
+    /// Returns an error unless the file has the old contents.
+    pub(super) fn check(&self) -> Result<(), Error> {
+        self.expect(&self.old)
+    }
+
     /// Writes the new contents.
     ///
     /// # Errors
@@ -59,10 +79,16 @@ impl FileChange {
     }
 
     fn write(&self, from: &Contents, to: &Contents) -> Result<(), Error> {
-        if Contents::read(&self.path)? != *from {
-            return Err(Error::ChangedOnDisk(self.path.clone()));
-        }
+        self.expect(from)?;
         to.write(&self.path, Some(from))
+    }
+
+    fn expect(&self, contents: &Contents) -> Result<(), Error> {
+        if Contents::read(&self.path)? == *contents {
+            Ok(())
+        } else {
+            Err(Error::ChangedOnDisk(self.path.clone()))
+        }
     }
 
     /// Returns the edit that restores the old text in an open document, or `None` when
@@ -116,6 +142,7 @@ mod tests {
         assert_eq!(folder.read("a.md"), "\u{FEFF}a task\n作業s\r");
         change.undo().unwrap();
         assert_eq!(folder.read("a.md"), TEXT);
+        assert_eq!(change.reversed().reversed(), change);
     }
 
     #[test]

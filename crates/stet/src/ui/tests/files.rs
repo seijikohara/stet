@@ -82,7 +82,48 @@ fn a_rename_saves_the_open_documents_first(cx: &mut TestAppContext) {
     assert_eq!(scene.read("c.md"), "Not Two.\n");
     assert_eq!(scene.names(), ["a.md", "c.md"]);
     assert!(!scene.tab(Tab::is_modified));
-    assert!(!scene.has_message());
+}
+
+#[gpui_kit::test]
+fn one_step_restores_the_name_and_the_links(cx: &mut TestAppContext) {
+    let files = [
+        ("a.md", "See [b](b.md).\n"),
+        ("b.md", "Two.\n"),
+        ("d.md", "<a href=\"b.md\">b</a>\n"),
+    ];
+    let mut scene = Scene::new(cx, &files);
+    scene.open("a.md", "See");
+    scene.open("b.md", "Two");
+    scene.rename_to("c");
+    assert_eq!(scene.read("a.md"), "See [b](c.md).\n");
+    assert_eq!(scene.read("d.md"), "<a href=\"c.md\">b</a>\n");
+    scene.click("undo-changes");
+    for (name, text) in files {
+        assert_eq!(scene.read(name), text);
+    }
+    assert!(!scene.path("c.md").exists());
+    assert_eq!(scene.names(), ["a.md", "b.md"]);
+    // The second undo has nothing to restore.
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.names(), ["a.md", "b.md"]);
+}
+
+#[gpui_kit::test]
+fn a_later_change_stops_the_undo_of_a_rename(cx: &mut TestAppContext) {
+    let files = [("a.md", "See [b](b.md).\n"), ("b.md", "Two.\n")];
+    let mut scene = Scene::new(cx, &files);
+    scene.open("b.md", "Two");
+    scene.rename_to("c");
+    write(&scene.path("a.md"), "See [b](c.md) and more.\n");
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.read("a.md"), "See [b](c.md) and more.\n");
+    assert_eq!(scene.names(), ["c.md"]);
+    assert!(scene.path("c.md").exists());
+    // The user can remove the change, and try again.
+    write(&scene.path("a.md"), "See [b](c.md).\n");
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.read("a.md"), files[0].1);
+    assert_eq!(scene.names(), ["b.md"]);
 }
 
 #[gpui_kit::test]

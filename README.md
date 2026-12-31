@@ -167,9 +167,9 @@ The values come from a release build on December 31, 2026. These conditions appl
 
 - **Review:** The review uses rules, and it does not check the grammar. It can miss a problem, and it can mark a correct sentence.
 - **Spelling:** The [spelling check](docs/guide.md#check-the-spelling) is off at first, because it also marks technical terms. It skips Japanese text.
-- **Undo in a folder:** You can undo only the last replacement in the folder, until Stet quits.
+- **Undo in a folder:** You can undo only the last replacement in the folder or the last rename, until Stet quits.
 - **Print:** Printed pages and PDF files do not contain images from the Internet. A PDF file has the default paper size of macOS.
-- **Rename:** Stet does not correct links in HTML, such as `<a href>` and `<img src>`. You cannot undo a rename.
+- **Rename:** In HTML, Stet corrects only `<a href>` and `<img src>`. It does not list broken links in HTML.
 - **Changes by other apps:** Stet merges them line by line. If you and another app change the same line, you select a version.
 - **Hard links:** A save replaces the file, so other hard links keep the old text. Symbolic links continue to work.
 - **Encoding:** Stet opens only UTF-8 files.

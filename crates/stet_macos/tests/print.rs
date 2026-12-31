@@ -81,7 +81,10 @@ fn main() {
     let pdf = fs::read(&file).unwrap();
     assert!(pdf.starts_with(b"%PDF"));
     // A script would remove the paragraphs, and the document would have one page.
-    let pages = pdf.windows(12).filter(|part| part == b"/Type /Page ").count();
+    let pages = pdf
+        .windows(12)
+        .filter(|part| part == b"/Type /Page ")
+        .count();
     assert!(pages > 2, "{pages} pages");
     let request = server.accept().map(|_| ());
     assert_eq!(request.unwrap_err().kind(), ErrorKind::WouldBlock);

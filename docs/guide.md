@@ -196,7 +196,7 @@ Stet lists the first 1,000 lines. It searches the saved files, so it does not fi
 4. Click **Replace**, or press <kbd>Return</kbd> in the field.
 
 - **Undo:** To restore all files, click **Undo** in the message, or select **Edit** > **Undo Changes of Files**.
-- **Limit of the undo:** Stet can restore only the last replacement in the folder, until Stet quits.
+- **Limit of the undo:** Stet can undo only the last replacement in the folder or the last rename, until Stet quits.
 - **All matches:** Stet replaces all matches in the selected documents, also after the first 1,000 lines.
 - **Later changes:** If a file changed after the search, Stet keeps the file and names it in the message. The undo follows the same rule.
 - **Unsaved changes:** In an open document with unsaved changes, Stet changes only the text in the editor. The next save writes the file.
@@ -244,10 +244,13 @@ It also skips paths that start with `/` and have no file, because a website can 
 
 Stet first saves the open documents of the folder, also if you turned off **Save automatically**.
 It then renames the file and corrects the links in the listed documents.
-It writes these documents immediately, and you cannot undo the rename.
+It writes these documents immediately.
 
 - The command also works for folders in the sidebar, but it cannot move a file to another folder.
-- Stet does not correct links in HTML, such as `<a href>` and `<img src>`.
+- **Undo:** To restore the name and all links, click **Undo** in the message, or select **Edit** > **Undo Changes of Files**.
+- **Later changes:** If a document with a corrected link changed after the rename, the undo changes nothing and names the document.
+- **Later links:** The undo does not correct links that you wrote after the rename.
+- **HTML:** Stet corrects `<a href>` and `<img src>`. It does not correct other attributes, such as `srcset`.
 - If Stet cannot save an open document of the folder, it does not rename the file.
 - If another app changed a listed document in the meantime, Stet stops before the first change.
 
