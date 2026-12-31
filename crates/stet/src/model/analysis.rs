@@ -7,7 +7,7 @@ use stet_core::{
     markdown::{Block, BlockKind, Container, LinkKind, Markdown, Style},
     statistics::Statistics,
 };
-use stet_review::{Finding, Prose, ProseKind, Rule, Span, SpanKind, review};
+use stet_review::{Finding, Prose, ProseKind, Rule, Span, SpanKind, SpellingText, Term, review};
 
 use super::{change::TextChange, kept::Decision};
 use crate::settings::Values;
@@ -18,6 +18,8 @@ pub struct Analysis {
     pub page: Arc<Page>,
     pub statistics: Statistics,
     pub notes: Vec<Note>,
+    /// The paragraphs for the spelling checker. Without the check, the list is empty.
+    pub spelling: Vec<SpellingText>,
 }
 
 /// A finding of the review.
@@ -28,6 +30,18 @@ pub struct Note {
     pub decision: Decision,
     /// Whether the user decided to keep the text.
     pub is_kept: bool,
+}
+
+impl Note {
+    /// Describes a finding in a document.
+    pub fn new(finding: Finding, text: &str, markdown: &Markdown) -> Self {
+        let block = markdown.range(markdown.block_at(finding.range.start));
+        Self {
+            decision: Decision::new(text, &block, &finding),
+            finding,
+            is_kept: false,
+        }
+    }
 }
 
 /// What the user has to do. Each kind has its own mark in the margin.
@@ -87,6 +101,7 @@ pub struct Options {
     settings: stet_review::Settings,
     reviews_english: bool,
     reviews_japanese: bool,
+    checks_spelling: bool,
 }
 
 impl Options {
@@ -95,38 +110,44 @@ impl Options {
             settings: values.review.clone(),
             reviews_english: values.reviews_english,
             reviews_japanese: values.reviews_japanese,
+            checks_spelling: values.checks_spelling,
         }
+    }
+
+    pub fn checks_spelling(&self) -> bool {
+        self.checks_spelling
+    }
+
+    pub fn glossary(&self) -> &[Term] {
+        &self.settings.glossary
     }
 }
 
 /// Reads a document. The function takes some milliseconds for a long text, so call it
 /// in the background.
 pub fn analyze(path: &Path, text: &str, markdown: &Markdown, options: &Options) -> Analysis {
-    let prose: Vec<Prose<'_>> = prose(text, markdown)
-        .into_iter()
-        .filter(|prose| {
-            if is_japanese(prose.text) {
-                options.reviews_japanese
-            } else {
-                options.reviews_english
-            }
-        })
-        .collect();
+    let mut prose = prose(text, markdown);
+    let spelling = if options.checks_spelling {
+        prose.iter().filter_map(SpellingText::new).collect()
+    } else {
+        Vec::new()
+    };
+    prose.retain(|prose| {
+        if is_japanese(prose.text) {
+            options.reviews_japanese
+        } else {
+            options.reviews_english
+        }
+    });
     let notes = review(&prose, &options.settings)
         .into_iter()
-        .map(|finding| {
-            let block = markdown.range(markdown.block_at(finding.range.start));
-            Note {
-                decision: Decision::new(text, &block, &finding),
-                finding,
-                is_kept: false,
-            }
-        })
+        .map(|finding| Note::new(finding, text, markdown))
         .collect();
     Analysis {
         page: Arc::new(Page::new(path, text, markdown)),
         statistics: Statistics::of(markdown, &(0..text.len())),
         notes,
+        spelling,
     }
 }
 

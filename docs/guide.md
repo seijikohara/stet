@@ -272,7 +272,23 @@ To hide all marks, click **Review** in the title bar, or press <kbd>⇧⌘R</kbd
 - It treats a paragraph with kana as Japanese, and all other paragraphs as English.
 
 The review compares your text with fixed rules and word lists.
-It does not check the grammar or the spelling of each word, so read the text yourself too.
+It does not check the grammar, so read the text yourself too.
+
+### Check the spelling
+
+The spelling check is off at first, because the dictionaries of macOS contain few technical terms.
+
+1. Press <kbd>⌘,</kbd>, and select **Review**.
+2. Under **Spelling**, turn on **Check the spelling**.
+
+Stet marks each word that macOS does not know. Click a suggestion in the card to replace the word.
+
+- **Languages:** macOS recognizes the language of each sentence. To select one language, open **System Settings** > **Keyboard**, click **Edit** next to the input sources, and change **Spelling**.
+- **Skipped text:** The check skips Japanese paragraphs, code, addresses, front matter, and quotations.
+- **Names:** The check skips words with a digit, an underscore, or a capital letter after the first letter. It also skips capitalized words inside a sentence, except in German.
+- **Your terms:** To accept a word in all documents, add the word to the [glossary](#use-your-own-words), and write it into both fields.
+
+Stet never adds a word to the dictionary of macOS. The words that you taught macOS in other apps are correct in Stet too.
 
 ## Rules of the review
 
@@ -320,6 +336,7 @@ The rule for `please` accepts a request for a favor, such as `Please report the 
 3. Click **Add**.
 
 If you leave **Word to write** empty, Stet marks the word without a suggestion.
+If both fields contain the same word, the [spelling check](#check-the-spelling) accepts the word.
 
 ## Focus on one paragraph
 
@@ -423,6 +440,7 @@ Press <kbd>⌘,</kbd> to open the settings:
 | **Editor** | **Save automatically** | On | Saves one second after your last change |
 | **Review** | **English**, **Japanese** | On | Reviews the paragraphs in this language |
 | **Review** | **Rules** | All on | Turns each rule on or off |
+| **Review** | **Check the spelling** | Off | Marks the words that [macOS does not know](#check-the-spelling) |
 | **Review** | **Glossary** | Empty | Contains [your own words](#use-your-own-words) |
 | **Review** | **Kept places** | Empty | **Review all again** removes all your decisions |
 | **Files** | **Open the last folder at the start** | On | Opens the last folder and its documents |

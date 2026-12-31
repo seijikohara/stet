@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Global};
+use stet_macos::Misspelling;
 
 /// The folder below `~/Library/Application Support`.
 const SUPPORT_FOLDER: &str = "Library/Application Support/Stet";
@@ -21,7 +22,14 @@ pub struct Environment {
     pub trash: fn(&Path) -> Result<(), String>,
     /// Copies a formatted text and its plain form.
     pub copy_html: fn(&str, &str),
+    /// Searches for unknown words, and passes them to the function on another thread.
+    pub check_spelling: fn(&str, SpellingAnswer),
+    /// Returns the words that a writer can mean with a word in a language.
+    pub guess_words: fn(&str, &str) -> Vec<String>,
 }
+
+/// Receives the unknown words of a text.
+pub type SpellingAnswer = Box<dyn FnOnce(Vec<Misspelling>) + Send>;
 
 impl Global for Environment {}
 
@@ -35,6 +43,8 @@ impl Environment {
             watches_files: true,
             trash: stet_macos::move_to_trash,
             copy_html: stet_macos::copy_html,
+            check_spelling: |text, finish| stet_macos::check_spelling(text, finish),
+            guess_words: stet_macos::guess_words,
         });
     }
 
@@ -45,6 +55,8 @@ impl Environment {
             watches_files: false,
             trash: |file| std::fs::remove_file(file).map_err(|error| error.to_string()),
             copy_html: |_, _| {},
+            check_spelling: |_, finish| finish(Vec::new()),
+            guess_words: |_, _| Vec::new(),
         });
     }
 

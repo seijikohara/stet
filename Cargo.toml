@@ -21,6 +21,7 @@ gpui-kit = { version = "1.2.0", features = ["syntect"] }
 
 anyhow = "1"
 base64 = "0.23"
+block2 = "0.6"
 env_logger = "0.11"
 futures-channel = "0.3"
 icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }

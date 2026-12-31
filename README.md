@@ -129,7 +129,7 @@ The [user guide](docs/guide.md) explains the editor, all rules of the review, th
 ## Privacy
 
 Stet does not use the network. It has no account, no telemetry, and no search for updates.
-The review runs on your Mac with fixed rules.
+The review runs on your Mac with fixed rules. The spelling check uses the dictionaries of macOS.
 
 - **Links:** If you open an external link, Stet passes its address to your web browser.
 - **Images:** Stet shows only image files on your Mac. For an image on the Internet, it shows the address as text.
@@ -163,7 +163,8 @@ The values come from a release build on December 31, 2026. These conditions appl
 
 ## Limits
 
-- **Review:** The review uses rules, and it does not check the grammar or the spelling of each word. It can miss a problem, and it can mark a correct sentence.
+- **Review:** The review uses rules, and it does not check the grammar. It can miss a problem, and it can mark a correct sentence.
+- **Spelling:** The [spelling check](docs/guide.md#check-the-spelling) is off at first, because it also marks technical terms. It skips Japanese text.
 - **Search:** You can search in a document and in a folder. Stet replaces the results only in the open document.
 - **Print:** Stet does not print and does not create PDF files. Export the document as HTML, and print it from a web browser.
 - **Rename:** Stet does not correct links in HTML, such as `<a href>` and `<img src>`. You cannot undo a rename.

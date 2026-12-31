@@ -44,7 +44,7 @@ The last command creates a temporary folder with 5,000 files.
 | `crates/stet_core` | Documents, Markdown, edits, folders, and the HTML export. It contains no `unsafe` code, and it does not depend on macOS or GPUI. |
 | `crates/stet_review` | The rules for English and Japanese text. It contains no `unsafe` code, and it does not read Markdown. |
 | `crates/stet_editor` | The view that shows and edits a document |
-| `crates/stet_macos` | The calls to macOS: settings, Finder, file events, window position, and the question before the app quits. All `unsafe` code is in this crate. |
+| `crates/stet_macos` | The calls to macOS: settings, Finder, file events, spelling, window position, and the question before the app quits. All `unsafe` code is in this crate. |
 | `crates/stet` | The app: window, commands, settings, drafts, and the state of the open documents |
 | `script/bundle` | Creates and signs the app bundle |
 | `script/third-party-licenses` | Collects the licenses of the dependencies for the app bundle |
@@ -65,6 +65,7 @@ These modules contain the most important decisions:
 | `stet_core/src/export` | Writes HTML and plain text |
 | `stet_review/src/rule.rs` | Lists the rules with their titles |
 | `stet_review/src/english.rs`, `passive.rs` | The rules for English sentences |
+| `stet_review/src/dictionary.rs` | Selects the words for the spelling checker of macOS |
 | `stet_review/src/japanese.rs`, `style.rs`, `width.rs` | The rules for Japanese sentences |
 | `stet_editor/src/block.rs` | Decides which Markdown signs are visible, and places the text |
 | `stet_editor/src/flow.rs` | Keeps the positions of the blocks, and draws only the visible ones |
@@ -73,6 +74,7 @@ These modules contain the most important decisions:
 | `stet/src/model/session.rs` | Finds the documents for the next start, and skips them after a crash |
 | `stet/src/quit.rs` | Answers macOS before the app quits |
 | `stet/src/model/analysis.rs` | Connects the Markdown blocks with the review |
+| `stet/src/model/spelling.rs` | Asks macOS only for the paragraphs that changed |
 | `stet/src/model/kept.rs` | Remembers the places that the user keeps |
 
 ### Rules for a change

@@ -10,7 +10,8 @@ use std::{
 
 use futures_channel::oneshot;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window,
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Result, SharedString,
+    Subscription, Task, WeakEntity, Window,
 };
 use stet_core::{
     Error,
@@ -19,12 +20,13 @@ use stet_core::{
     statistics::Statistics,
 };
 use stet_editor::{Command, Editor, EditorEvent, Mark, MarkKind};
-use stet_review::Severity;
+use stet_review::{Rule, Severity, SpellingText};
 
 use super::{
     analysis::{Analysis, Note, Options, analyze},
     change::TextChange,
     kept::Kept,
+    spelling::Spelling,
 };
 use crate::{environment::Environment, settings::Settings, theme};
 
@@ -111,6 +113,7 @@ pub struct Tab {
     page: Arc<Page>,
     statistics: Statistics,
     notes: Vec<Note>,
+    spelling: Spelling,
     /// The settings of the last review.
     options: Options,
     /// The note with an open card.
@@ -190,6 +193,7 @@ impl Tab {
             page: Arc::new(page),
             statistics: Statistics::default(),
             notes: Vec::new(),
+            spelling: Spelling::default(),
             options: Options::new(Settings::get(cx)),
             open_note: None,
             search: (Vec::new(), 0),
@@ -409,21 +413,95 @@ impl Tab {
             }) else {
                 return;
             };
-            let analysis = analysis.await;
-            let _ = this.update(cx, |this, cx| this.finish_analysis(analysis, cx));
+            let mut analysis = analysis.await;
+            let texts = std::mem::take(&mut analysis.spelling);
+            // The document can be closed.
+            let _ = this.update(cx, |this, cx| {
+                this.spelling.retain(&texts);
+                this.finish_analysis(analysis, cx);
+            });
+            let _ = Self::check_spelling(&this, &texts, cx).await;
         });
     }
 
-    fn finish_analysis(&mut self, analysis: Analysis, cx: &mut Context<Self>) {
+    /// Asks macOS for the unknown words, and shows them after each answer. The next change
+    /// of the text ends the function.
+    async fn check_spelling(
+        this: &WeakEntity<Self>,
+        texts: &[SpellingText],
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        while let Some(request) = this.update(cx, |this, _| this.spelling.next_request(texts))? {
+            let (sender, answer) = oneshot::channel();
+            cx.update(|cx| {
+                let finish = move |found| {
+                    // The review can start again before the answer.
+                    let _ = sender.send(found);
+                };
+                (Environment::get(cx).check_spelling)(&request.text, Box::new(finish));
+            });
+            let found = answer.await?;
+            this.update(cx, |this, _| this.spelling.record(request, found))?;
+            while let Some(word) = this.update(cx, |this, _| {
+                let glossary = this.options.glossary();
+                this.spelling.next_without_guesses(texts, glossary)
+            })? {
+                this.update(cx, |this, cx| {
+                    let guesses = (Environment::get(cx).guess_words)(&word.0, &word.1);
+                    this.spelling.record_guesses(word, guesses);
+                })?;
+                // Each word takes some milliseconds. The window can react between them.
+                cx.background_spawn(async {}).await;
+            }
+            this.update(cx, |this, cx| this.show_spelling(texts, cx))?;
+        }
+        this.update(cx, |this, cx| this.show_spelling(texts, cx))
+    }
+
+    /// Replaces the findings of the spelling checker.
+    fn show_spelling(&mut self, texts: &[SpellingText], cx: &mut Context<Self>) {
+        let findings = self.spelling.findings(texts, self.options.glossary());
+        let markdown = self.editor.read(cx).markdown();
+        let new: Vec<_> = findings
+            .into_iter()
+            .map(|finding| Note::new(finding, &self.text, markdown))
+            .collect();
+        let old = self.notes.iter().filter(|note| is_spelling(note));
+        if old.eq(new.iter()) {
+            return;
+        }
+        let mut notes = self.notes.clone();
+        notes.retain(|note| !is_spelling(note));
+        notes.extend(new);
+        self.set_notes(notes, cx);
+        cx.emit(TabEvent::Analyzed);
+        cx.notify();
+    }
+
+    /// Shows other notes. An open card stays open if its note stays.
+    fn set_notes(&mut self, mut notes: Vec<Note>, cx: &mut Context<Self>) {
         let open = self
             .open_note
             .map(|index| self.notes[index].decision.clone());
-        self.page = analysis.page;
-        self.statistics = analysis.statistics;
-        self.notes = analysis.notes;
+        notes.sort_by_key(|note| {
+            let finding = &note.finding;
+            (finding.range.start, finding.range.end, finding.rule)
+        });
+        self.notes = notes;
         self.open_note = self.position_of(open.as_ref());
         self.update_kept(cx);
         self.update_marks(cx);
+    }
+
+    fn finish_analysis(&mut self, analysis: Analysis, cx: &mut Context<Self>) {
+        self.page = analysis.page;
+        self.statistics = analysis.statistics;
+        let mut notes = analysis.notes;
+        // The answer of macOS arrives later. The marks of the words stay until then.
+        if self.options.checks_spelling() {
+            notes.extend(self.notes.iter().filter(|note| is_spelling(note)).cloned());
+        }
+        self.set_notes(notes, cx);
         cx.emit(TabEvent::Analyzed);
         cx.notify();
     }
@@ -914,6 +992,10 @@ impl Tab {
             cx.notify();
         }
     }
+}
+
+fn is_spelling(note: &Note) -> bool {
+    note.finding.rule == Rule::Spelling
 }
 
 impl Location {

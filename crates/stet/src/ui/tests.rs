@@ -7,6 +7,7 @@ mod quit;
 mod replace;
 mod restore;
 mod saving;
+mod spelling;
 
 use std::{
     fs,

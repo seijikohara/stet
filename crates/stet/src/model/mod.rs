@@ -5,6 +5,7 @@ pub mod change;
 pub mod kept;
 pub mod saving;
 pub mod session;
+mod spelling;
 pub mod tab;
 pub mod tree;
 pub mod workspace;

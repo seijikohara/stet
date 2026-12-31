@@ -225,7 +225,10 @@ impl SettingsView {
             ),
             section("Rules", cx),
         ];
-        let rules = Rule::ALL.into_iter().filter(|rule| *rule != Rule::Glossary);
+        // The two rules have their own sections.
+        let rules = Rule::ALL
+            .into_iter()
+            .filter(|rule| !matches!(rule, Rule::Glossary | Rule::Spelling));
         rows.extend(rules.map(|rule| {
             let language = match rule.languages() {
                 [Language::English] => " English only.",
@@ -247,6 +250,15 @@ impl SettingsView {
                 cx,
             )
         }));
+        rows.push(section("Spelling", cx));
+        rows.push(switch(
+            "Check the spelling",
+            "Stet asks the spelling checker of macOS, and marks the unknown words. It skips \
+             names, code, and Japanese.",
+            values.checks_spelling,
+            |values, is_on| values.checks_spelling = is_on,
+            cx,
+        ));
         rows.push(section("Glossary", cx));
         rows.push(self.render_glossary(&values.review.glossary, cx));
         rows.push(section("Kept places", cx));

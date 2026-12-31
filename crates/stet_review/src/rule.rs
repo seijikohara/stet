@@ -54,11 +54,13 @@ pub enum Rule {
     MixedWidth,
     /// A word that the glossary of the user replaces.
     Glossary,
+    /// A word that the spelling checker of the operating system does not know.
+    Spelling,
 }
 
 impl Rule {
     /// All rules in the order for the settings.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::LongSentence,
         Self::ManyCommas,
         Self::VagueWord,
@@ -76,6 +78,7 @@ impl Rule {
         Self::MixedStyle,
         Self::MixedWidth,
         Self::Glossary,
+        Self::Spelling,
     ];
 
     /// Returns the name for the settings and for a list of findings.
@@ -98,6 +101,7 @@ impl Rule {
             Self::MixedStyle => "Polite and plain style",
             Self::MixedWidth => "Full-width and half-width characters",
             Self::Glossary => "Glossary",
+            Self::Spelling => "Spelling",
         }
     }
 
@@ -131,13 +135,16 @@ impl Rule {
                 "Finds full-width letters, digits, and parentheses next to half-width ones."
             }
             Self::Glossary => "Finds the words that your glossary replaces.",
+            Self::Spelling => "Finds words that the dictionaries of macOS do not contain.",
         }
     }
 
     /// Returns the languages of the texts that the rule reads.
     pub fn languages(self) -> &'static [Language] {
         match self {
-            Self::PassiveVoice | Self::Please | Self::NounAsVerb => &[Language::English],
+            Self::PassiveVoice | Self::Please | Self::NounAsVerb | Self::Spelling => {
+                &[Language::English]
+            }
             Self::ManyCommas
             | Self::Speculation
             | Self::RepeatedParticle
@@ -174,7 +181,8 @@ impl Rule {
             | Self::LongVowelMark
             | Self::MixedStyle
             | Self::MixedWidth
-            | Self::Glossary => Severity::Warning,
+            | Self::Glossary
+            | Self::Spelling => Severity::Warning,
         }
     }
 }

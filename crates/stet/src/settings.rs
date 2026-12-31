@@ -36,6 +36,8 @@ pub struct Values {
     pub review: stet_review::Settings,
     pub reviews_english: bool,
     pub reviews_japanese: bool,
+    /// Whether the review asks macOS for the spelling of each word.
+    pub checks_spelling: bool,
 
     /// Whether a new document uses the line breaks of Windows.
     pub uses_crlf: bool,
@@ -133,6 +135,7 @@ impl Default for Values {
             review: stet_review::Settings::default(),
             reviews_english: true,
             reviews_japanese: true,
+            checks_spelling: false,
             uses_crlf: false,
             reopens_folder: true,
             folders: Vec::new(),

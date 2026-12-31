@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+block2.workspace = true
 log.workspace = true
 notify.workspace = true
 objc2.workspace = true
