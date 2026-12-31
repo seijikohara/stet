@@ -11,6 +11,7 @@ mod replace;
 mod replace_in_folder;
 mod restore;
 mod saving;
+mod settings;
 mod spelling;
 
 use std::{
@@ -23,7 +24,7 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, Window,
     base::Root,
     component::{WindowExt as _, input},
-    test::TestWindowExt as _,
+    test::{TestQueryExt as _, TestWindowExt as _},
 };
 use stet_core::document::LineEnding;
 use stet_editor::{Command, Run};
@@ -120,6 +121,22 @@ impl<'a> Scene<'a> {
 
     fn click(&mut self, id: impl Into<gpui_kit::ElementId>) {
         self.act(|window, cx| window.click(id, cx));
+    }
+
+    /// Clicks the center of the element with a name for VoiceOver. An open dialog covers the
+    /// elements of the window with the same name.
+    fn click_name(&mut self, name: &str) {
+        let place = self.act(|window, cx| {
+            let mut elements = window.find_all_by_label(name);
+            if window.has_active_dialog(cx) {
+                elements.retain(|element| element.path().contains(&"dialog".into()));
+            }
+            assert_eq!(elements.len(), 1, "{name}");
+            elements[0].bounds().center()
+        });
+        self.act(|window, cx| {
+            window.drag(place, place, cx);
+        });
     }
 
     fn dispatch(&mut self, action: impl gpui_kit::Action) {
@@ -605,25 +622,4 @@ fn the_export_is_a_complete_page(cx: &mut TestAppContext) {
         copied.as_deref().map(str::trim),
         Some("Title\n\nSome text.")
     );
-}
-
-#[gpui_kit::test]
-fn the_settings_change_the_review_at_once(cx: &mut TestAppContext) {
-    let mut scene = Scene::new(cx, &[("a.md", REVIEWED)]);
-    scene.open("a.md", "The file");
-    let count = |scene: &mut Scene<'_>| scene.tab(|tab, _| tab.notes().len());
-    let all = count(&mut scene);
-    scene.press("cmd-,");
-    scene.click("Review");
-    scene.click("English");
-    assert_eq!(count(&mut scene), 0);
-    scene.click("English");
-    assert_eq!(count(&mut scene), all);
-    scene.change(|values| {
-        values.review.glossary = vec![stet_review::Term {
-            avoid: "app".into(),
-            prefer: "scheduler".into(),
-        }];
-    });
-    assert_eq!(count(&mut scene), all + 1);
 }
