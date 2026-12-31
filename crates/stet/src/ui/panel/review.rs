@@ -1,8 +1,9 @@
 //! The findings of the review in the document.
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    AnyElement, App, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement, Styled as _,
+    Subscription, Window,
     component::{
         Sizable as _, StyledExt as _,
         button::Button,
@@ -133,11 +134,19 @@ impl Review {
             .collect::<Vec<_>>();
         let choices: Vec<_> = filters.iter().map(|(filter, ..)| *filter).collect();
         let selected = choices.iter().position(|filter| *filter == self.filter);
-        let radios = filters.into_iter().map(|(_, label, count)| {
+        let radios = filters.into_iter().map(|(filter, label, count)| {
             Radio::new(label)
                 .small()
                 .label(format!("{label} {}", format::digits(count)))
                 .accessibility_label(format!("{label}, {count}"))
+                .when(filter == self.filter, |radio| {
+                    // The group ignores a click on the selected filter, which starts the list
+                    // again at its first row.
+                    let again = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.select(filter, cx);
+                    });
+                    StatefulInteractiveElement::on_click(radio, again)
+                })
         });
         div()
             .id("kinds")
