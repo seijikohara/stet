@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use futures_channel::mpsc;
+use futures_channel::{mpsc, oneshot};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window,
 };
@@ -22,7 +22,7 @@ use stet_core::{
 use stet_macos::FolderWatcher;
 
 pub use self::changes::explain_uncertain;
-use self::changes::{FileCommand, LastChange};
+use self::changes::{FileCommand, LastChange, PreparedMove};
 use super::{
     after_save,
     kept::Kept,
@@ -129,6 +129,8 @@ pub struct Workspace {
     last_change: Option<LastChange>,
     /// The commands that change files now.
     commands: Vec<FileCommand>,
+    /// The renames that wait for a save.
+    prepared: Vec<PreparedMove>,
     /// The number of all commands until now. The next command gets it as its `id`.
     command_count: usize,
     refresh: Task<()>,
@@ -185,6 +187,7 @@ impl Workspace {
             changed: Vec::new(),
             last_change: None,
             commands: Vec::new(),
+            prepared: Vec::new(),
             command_count: 0,
             refresh: Task::ready(()),
             latest_refresh: Task::ready(()),
@@ -812,10 +815,18 @@ impl Workspace {
         };
         // Every document of the folder can have a new link that the plan does not contain.
         let tabs = self.files_in(library.index().root(), cx);
-        after_save(tabs.clone(), window, cx, move |this, is_saved, _, cx| {
+        let saving = tabs.clone();
+        let start = move |this: &mut Self,
+                          is_saved,
+                          waiting: Vec<oneshot::Sender<()>>,
+                          cx: &mut Context<Self>| {
             if !is_saved {
                 let title = format!("Stet cannot rename {}", format::name(&from));
                 Self::explain_problem(title, &tabs, cx);
+                for waiting in waiting {
+                    // The waiting command ends with its window.
+                    let _ = waiting.send(());
+                }
                 return;
             }
             let saved: Vec<PathBuf> = tabs
@@ -875,9 +886,11 @@ impl Workspace {
                         }
                     }
                 },
+                waiting,
                 cx,
             );
-        });
+        };
+        self.prepare_move(saving, start, window, cx);
     }
 
     /// Changes the paths of the open documents and of the session after a move.

@@ -331,12 +331,9 @@ impl Tab {
         }
     }
 
-    /// Returns whether the app may write the text by itself. The user first has to decide
-    /// between two versions, and whether a deleted file exists again.
+    /// Returns whether the app may write the text by itself.
     fn saves_automatically(&self, cx: &App) -> bool {
-        (self.is_draft() || Settings::get(cx).saves_automatically)
-            && self.conflicts(cx).is_empty()
-            && self.state != SaveState::Missing
+        (self.is_draft() || Settings::get(cx).saves_automatically) && self.can_save(cx)
     }
 
     fn handle(&mut self, _: Entity<Editor>, event: &EditorEvent, cx: &mut Context<Self>) {
@@ -719,6 +716,25 @@ impl Tab {
         }
     }
 
+    /// Writes the text for a command before the function returns, also if the app does not
+    /// save automatically. The limits are the same as for [`Tab::save_now`]. Returns
+    /// whether the disk has all of the text.
+    pub(super) fn saved_before(&mut self, deadline: Instant, cx: &mut Context<Self>) -> bool {
+        for _ in 0..2 {
+            if self.is_unsaved(cx) && self.can_save(cx) {
+                self.save(cx);
+                self.finish_save_before(deadline, cx);
+            }
+        }
+        !self.is_unsaved(cx)
+    }
+
+    /// Returns whether a save needs no decision. Only the user decides a conflict, and
+    /// whether a deleted file exists again.
+    fn can_save(&self, cx: &App) -> bool {
+        self.conflicts(cx).is_empty() && self.state != SaveState::Missing
+    }
+
     /// Repeats the operation that failed.
     pub fn try_again(&mut self, cx: &mut Context<Self>) {
         if matches!(self.state, SaveState::Unreadable(_)) {
@@ -752,8 +768,7 @@ impl Tab {
     ///
     /// Use [`after_save`](super::after_save) for a command that drops the document.
     pub(super) fn saved(&mut self, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
-        // Only the user decides a conflict, and whether a deleted file exists again.
-        if self.conflicts(cx).is_empty() && self.state != SaveState::Missing {
+        if self.can_save(cx) {
             self.save(cx);
         }
         self.settled(cx)

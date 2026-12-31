@@ -17,7 +17,10 @@ use stet_core::{
 };
 
 use super::{RESTORE_HELP, Workspace, WorkspaceEvent};
-use crate::{format, model::Tab};
+use crate::{
+    format,
+    model::{Tab, after_save},
+};
 
 /// A message names this number of files that the app skipped.
 const SKIPPED_LIMIT: usize = 3;
@@ -52,6 +55,20 @@ pub(super) struct FileCommand {
     /// Informs the commands that wait for the end.
     waiting: Vec<oneshot::Sender<()>>,
 }
+
+/// A rename that waits until the disk has the text of the documents.
+pub(super) struct PreparedMove {
+    id: usize,
+    tabs: Vec<Entity<Tab>>,
+    start: StartMove,
+    /// Informs the commands that wait for the end.
+    waiting: Vec<oneshot::Sender<()>>,
+}
+
+/// Starts to move a file. The second argument is whether the disk has the text of all
+/// documents. The third argument gets a message at the end of the command.
+type StartMove =
+    Box<dyn FnOnce(&mut Workspace, bool, Vec<oneshot::Sender<()>>, &mut Context<Workspace>)>;
 
 /// The result of a command that changed many files.
 #[derive(Debug, Default)]
@@ -362,16 +379,45 @@ impl Workspace {
                 let is_same_folder = this.root() == root.as_deref();
                 finish(this, outcome, is_same_folder, cx);
             },
+            Vec::new(),
             cx,
         );
     }
 
+    /// Saves the documents, and then calls `start`. The app does not quit before the end of
+    /// the command.
+    pub(super) fn prepare_move(
+        &mut self,
+        tabs: Vec<Entity<Tab>>,
+        start: impl FnOnce(&mut Self, bool, Vec<oneshot::Sender<()>>, &mut Context<Self>) + 'static,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.command_count;
+        self.command_count += 1;
+        self.prepared.push(PreparedMove {
+            id,
+            tabs: tabs.clone(),
+            start: Box::new(start),
+            waiting: Vec::new(),
+        });
+        after_save(tabs, window, cx, move |this, is_saved, _, cx| {
+            // `stop_changes_before` can be faster than this task.
+            let index = this.prepared.iter().position(|prepared| prepared.id == id);
+            if let Some(index) = index {
+                let prepared = this.prepared.remove(index);
+                (prepared.start)(this, is_saved, prepared.waiting, cx);
+            }
+        });
+    }
+
     /// Runs `operation` in the background, and passes its result to `finish`. The app does
-    /// not quit during the operation.
+    /// not quit during the operation. `waiting` informs the commands that wait for the end.
     pub(super) fn start_command<R: Send + 'static>(
         &mut self,
         operation: impl FnOnce(&Control) -> R + Send + 'static,
         finish: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
+        waiting: Vec<oneshot::Sender<()>>,
         cx: &mut Context<Self>,
     ) {
         let control = Control::default();
@@ -395,7 +441,7 @@ impl Workspace {
                 Box::new(move |this: &mut Self, cx: &mut Context<Self>| finish(this, result, cx))
                     as Finish
             }),
-            waiting: Vec::new(),
+            waiting,
         });
         cx.spawn(async move |this, cx| {
             // The window can be closed.
@@ -426,9 +472,10 @@ impl Workspace {
         }
     }
 
-    /// Returns whether a replacement, a rename, or the undo of one of them changes files.
+    /// Returns whether a replacement, a rename, or the undo of one of them changes files. A
+    /// rename also counts while the app saves the documents for it.
     pub fn is_changing_files(&self) -> bool {
-        !self.commands.is_empty()
+        !(self.commands.is_empty() && self.prepared.is_empty())
     }
 
     /// Stops the changes of files before their next file. Each result comes after the end
@@ -437,17 +484,32 @@ impl Workspace {
     pub fn stop_changes(&mut self) -> Vec<oneshot::Receiver<()>> {
         let commands = self.commands.iter_mut().map(|command| {
             command.control.cancel();
-            let (sender, receiver) = oneshot::channel();
-            command.waiting.push(sender);
-            receiver
+            &mut command.waiting
         });
-        commands.collect()
+        let prepared = self.prepared.iter_mut();
+        let waiting = commands.chain(prepared.map(|prepared| &mut prepared.waiting));
+        waiting
+            .map(|waiting| {
+                let (sender, receiver) = oneshot::channel();
+                waiting.push(sender);
+                receiver
+            })
+            .collect()
     }
 
     /// Stops the changes of files as [`Workspace::stop_changes`] does, and waits for their
     /// end until `deadline`. Only the end of the app needs the function, because macOS does not wait
     /// for a task.
     pub fn stop_changes_before(&mut self, deadline: Instant, cx: &mut Context<Self>) {
+        for prepared in std::mem::take(&mut self.prepared) {
+            let mut tabs = prepared.tabs.iter();
+            if tabs.all(|tab| tab.update(cx, |tab, cx| tab.saved_before(deadline, cx))) {
+                (prepared.start)(self, true, prepared.waiting, cx);
+            } else {
+                // The task of `prepare_move` continues later.
+                self.prepared.push(prepared);
+            }
+        }
         for command in &self.commands {
             command.control.cancel();
         }

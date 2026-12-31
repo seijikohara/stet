@@ -278,6 +278,10 @@ fn the_app_names_the_files_after_a_canceled_quit(cx: &mut TestAppContext) {
     assert_eq!(scene.read("a.md"), "The task.\n");
 }
 
+/// The app saves the documents before a rename, and then changes the files. The user can
+/// quit in both parts.
+const EARLY_STEPS: std::ops::Range<usize> = 0..2;
+
 const LINKED: [(&str, &str); 3] = [
     ("a.md", "See [c](c.md).\n"),
     ("b.md", "See [c](c.md).\n"),
@@ -285,8 +289,9 @@ const LINKED: [(&str, &str); 3] = [
 ];
 
 impl Scene<'_> {
-    /// Starts to rename `c.md` to `d.md`, and returns before the end.
-    fn start_rename(&mut self) {
+    /// Starts to rename `c.md` to `d.md`, and runs the first `steps` of the tasks. The
+    /// rename does not end in [`EARLY_STEPS`].
+    fn start_rename(&mut self, steps: usize) {
         let (from, to) = (self.path("c.md"), self.path("d.md"));
         let shell = self.shell.clone();
         self.step(|window, cx| {
@@ -297,12 +302,14 @@ impl Scene<'_> {
                 workspace.rename(plan.unwrap(), window, cx);
             });
         });
-        self.wait_for_change();
+        self.run_steps(steps);
     }
 
-    /// Runs tasks until the app starts to change files.
-    fn wait_for_change(&mut self) {
-        while !self.workspace_now(Workspace::is_changing_files) && self.cx.executor().tick() {}
+    fn run_steps(&mut self, steps: usize) {
+        for _ in 0..steps {
+            self.cx.executor().tick();
+        }
+        assert!(self.workspace_now(Workspace::is_changing_files));
     }
 
     fn workspace_now<R>(&mut self, read: impl FnOnce(&Workspace) -> R) -> R {
@@ -322,59 +329,98 @@ impl Scene<'_> {
 
 #[gpui_kit::test]
 fn a_rename_and_its_undo_end_before_the_answer_to_macos(cx: &mut TestAppContext) {
-    let mut scene = Scene::new(cx, &LINKED);
-    let question = scene.question();
-    scene.start_rename();
-    // No document is open.
-    assert!(question.can_quit());
-    scene.check_name("d.md", "c.md");
-    assert_eq!(scene.read("d.md"), "One.\n");
-    scene.act(|_, _| {});
-    scene.step(|window, cx| window.dispatch_action(Box::new(actions::UndoFileChanges), cx));
-    scene.wait_for_change();
-    assert!(question.can_quit());
-    scene.check_name("c.md", "d.md");
-    assert_eq!(scene.read("c.md"), "One.\n");
+    for steps in EARLY_STEPS {
+        let mut scene = Scene::new(cx, &LINKED);
+        let question = scene.question();
+        scene.start_rename(steps);
+        // No document is open.
+        assert!(question.can_quit());
+        scene.check_name("d.md", "c.md");
+        assert_eq!(scene.read("d.md"), "One.\n");
+        scene.act(|_, _| {});
+        scene.step(|window, cx| window.dispatch_action(Box::new(actions::UndoFileChanges), cx));
+        scene.run_steps(steps);
+        assert!(question.can_quit());
+        scene.check_name("c.md", "d.md");
+        assert_eq!(scene.read("c.md"), "One.\n");
+    }
 }
 
 #[gpui_kit::test]
 fn a_slow_rename_continues_to_its_end_before_the_app_quits(cx: &mut TestAppContext) {
-    let mut scene = Scene::new(cx, &LINKED);
-    let question = scene.question();
-    scene.start_rename();
-    scene.set_ticks(0);
-    assert!(!question.can_quit());
-    assert!(!question.can_quit(), "macOS can ask again");
-    assert!(scene.is_open());
-    // The app ends the rename, and then quits on its own.
-    scene.cx.run_until_parked();
-    assert!(!scene.is_open());
-    assert!(question.can_quit());
-    scene.check_name("d.md", "c.md");
+    for steps in EARLY_STEPS {
+        let mut scene = Scene::new(cx, &LINKED);
+        let question = scene.question();
+        scene.start_rename(steps);
+        scene.set_ticks(0);
+        assert!(!question.can_quit());
+        assert!(!question.can_quit(), "macOS can ask again");
+        assert!(scene.is_open());
+        // The app ends the rename, and then quits on its own.
+        scene.cx.run_until_parked();
+        assert!(!scene.is_open());
+        assert!(question.can_quit());
+        scene.check_name("d.md", "c.md");
+    }
 }
 
 #[gpui_kit::test]
 fn the_window_closes_after_the_end_of_a_rename(cx: &mut TestAppContext) {
-    let mut scene = Scene::new(cx, &LINKED);
-    scene.start_rename();
-    scene.step(|window, cx| window.dispatch_action(Box::new(actions::Quit), cx));
-    assert!(scene.is_open());
-    scene.cx.run_until_parked();
-    assert!(!scene.is_open());
-    scene.check_name("d.md", "c.md");
+    for steps in EARLY_STEPS {
+        let mut scene = Scene::new(cx, &LINKED);
+        scene.start_rename(steps);
+        scene.step(|window, cx| window.dispatch_action(Box::new(actions::Quit), cx));
+        assert!(scene.is_open());
+        scene.cx.run_until_parked();
+        assert!(!scene.is_open());
+        scene.check_name("d.md", "c.md");
+    }
 }
 
 #[gpui_kit::test]
 fn the_new_file_gets_the_text_that_comes_during_a_rename(cx: &mut TestAppContext) {
-    let mut scene = Scene::new(cx, &LINKED);
+    for steps in EARLY_STEPS {
+        let mut scene = Scene::new(cx, &LINKED);
+        let question = scene.question();
+        scene.open("c.md", "One");
+        scene.start_rename(steps);
+        scene.step(|window, cx| window.input("Not ", cx));
+        assert!(question.can_quit());
+        scene.check_name("d.md", "c.md");
+        assert_eq!(scene.read("d.md"), "Not One.\n");
+        let tabs = scene.cx.update(|cx| Settings::get(cx).tabs.clone());
+        let paths: Vec<PathBuf> = tabs.into_iter().map(|tab| tab.path).collect();
+        assert_eq!(paths, [scene.path("d.md")]);
+    }
+}
+
+#[gpui_kit::test]
+fn a_rename_saves_the_documents_before_the_app_quits(cx: &mut TestAppContext) {
+    for saves_automatically in [true, false] {
+        let mut scene = Scene::new(cx, &LINKED);
+        let question = scene.question();
+        scene.change(|values| values.saves_automatically = saves_automatically);
+        scene.open("a.md", "See");
+        scene.step(|window, cx| window.input("Now see [c](c.md). ", cx));
+        scene.start_rename(0);
+        assert_eq!(scene.read("a.md"), LINKED[0].1);
+        assert!(question.can_quit());
+        assert_eq!(scene.read("a.md"), "Now see [c](d.md). See [c](d.md).\n");
+        assert_eq!(scene.read("b.md"), "See [c](d.md).\n");
+        assert_eq!(scene.read("d.md"), "One.\n");
+    }
+}
+
+#[gpui_kit::test]
+fn a_conflict_ends_the_wait_for_a_rename(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("a.md", "The text.\n"), LINKED[1], LINKED[2]]);
     let question = scene.question();
-    scene.open("c.md", "One");
-    scene.start_rename();
-    scene.step(|window, cx| window.input("Not ", cx));
-    assert!(question.can_quit());
-    scene.check_name("d.md", "c.md");
-    assert_eq!(scene.read("d.md"), "Not One.\n");
-    let tabs = scene.cx.update(|cx| Settings::get(cx).tabs.clone());
-    let paths: Vec<PathBuf> = tabs.into_iter().map(|tab| tab.path).collect();
-    assert_eq!(paths, [scene.path("d.md")]);
+    scene.cause_conflict("a.md");
+    scene.start_rename(0);
+    assert!(!question.can_quit());
+    assert!(scene.act(|window, cx| window.has_active_dialog(cx)));
+    assert!(!scene.workspace_now(Workspace::is_changing_files));
+    assert!(scene.path("c.md").exists());
+    scene.click("discard");
+    assert!(!scene.is_open());
 }

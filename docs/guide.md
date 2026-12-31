@@ -478,7 +478,7 @@ If a save fails, Stet does not quit, and it shows the document with the problem.
 
 If you quit during a [replacement in the folder](#replace-text-in-the-folder) or its undo, Stet stops after the current document.
 The other documents keep their text. You cannot undo the finished part after the quit.
-If you quit while Stet renames a file or restores its name, Stet first changes all links.
+If you quit after you click **Rename** or restore a name, Stet first saves the open documents and changes all links.
 
 Stet does the same if you select **Quit** in the Dock, or if you log out, restart, or shut down the Mac.
 If Stet has to ask, macOS stops the logout.
