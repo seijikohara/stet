@@ -88,9 +88,12 @@ pub enum TabEvent {
     Analyzed,
     /// The app wrote the file.
     Saved,
-    /// The app has to remember the encoding of the written file. The user selected it with
-    /// [`Tab::convert_to_utf8`], or the bytes do not show it. The event [`TabEvent::Saved`]
-    /// follows.
+    /// The app has to remember the encoding of the file, for one of these reasons:
+    ///
+    /// - The user selected the encoding of the written file with [`Tab::convert_to_utf8`],
+    ///   or the written bytes do not show it. The event [`TabEvent::Saved`] follows.
+    /// - Another application changed the file, and only the encoding from before the change
+    ///   shows that the new one is uncertain.
     EncodingChosen,
     /// The user has to select the encoding of the file, which another application changed.
     EncodingNeeded(Vec<Encoding>),
@@ -983,10 +986,14 @@ impl Tab {
             Err(error) => {
                 self.state = SaveState::Unreadable(error.to_string().into());
                 self.needs_save = false;
-                if let Error::UncertainEncoding(encodings) = error
-                    && asks_encoding
-                {
-                    cx.emit(TabEvent::EncodingNeeded(encodings));
+                if let Error::UncertainEncoding(encodings) = error {
+                    let known = self.disk.as_ref();
+                    if known.is_some_and(|known| known.encoding.is_japanese()) {
+                        cx.emit(TabEvent::EncodingChosen);
+                    }
+                    if asks_encoding {
+                        cx.emit(TabEvent::EncodingNeeded(encodings));
+                    }
                 }
             }
         }

@@ -708,10 +708,14 @@ impl Workspace {
             return;
         }
         let path = tab.path().to_owned();
-        if let Some(known) = tab.disk_encoding().cloned()
-            && Settings::get(cx).selected_encoding(&path) != Some(&known)
-        {
-            Settings::update(cx, |values| values.select_encoding(&path, known));
+        if let Some(known) = tab.disk_encoding().cloned() {
+            Self::remember_known(&path, known, cx);
+        }
+    }
+
+    fn remember_known(path: &Path, known: KnownEncoding, cx: &mut Context<Self>) {
+        if Settings::get(cx).selected_encoding(path) != Some(&known) {
+            Settings::update(cx, |values| values.select_encoding(path, known));
         }
     }
 
@@ -1148,6 +1152,14 @@ impl Workspace {
                             this.restore_tab(contents, known, saved, window, cx);
                         }
                         Err(error) => {
+                            let is_uncertain = matches!(error, Error::UncertainEncoding(_));
+                            if is_uncertain && !saved.is_draft && saved.known.encoding.is_japanese()
+                            {
+                                // The folder has to leave out the file, also if the user does
+                                // not answer the question.
+                                Self::remember_known(&saved.path, saved.known, cx);
+                                this.update_index(Vec::new(), cx);
+                            }
                             let target = Target::Range(saved.position..saved.position);
                             this.explain_unreadable(saved.path, target, &error, cx);
                         }

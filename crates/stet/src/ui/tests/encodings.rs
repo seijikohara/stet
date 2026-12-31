@@ -752,3 +752,20 @@ fn a_rename_names_a_short_text_with_a_remembered_encoding(cx: &mut TestAppContex
     assert_eq!(scene.rename_and_undo("a.md"), LINK);
     assert!(reports.borrow()[0].contains("a.md can have several encodings"));
 }
+#[gpui_kit::test]
+fn an_uncertain_file_stays_a_problem_after_its_document_closes(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "job\n")]);
+    // The bytes decide the encoding, so the app does not remember it.
+    scene.open_bytes("a.md", &encoded("これは他 job\n", Encoding::EucJp));
+    fs::write(scene.path("a.md"), JOB).unwrap();
+    scene.press("cmd-r");
+    assert_eq!(scene.problems(), ["a.md"]);
+    scene.dispatch(actions::CloseTab);
+    scene.click("discard");
+    assert_eq!(scene.problems(), ["a.md"]);
+    assert_eq!(scene.replace_and_undo("a.md", "作業"), JOB);
+    scene.open_bytes("a.md", JOB);
+    assert!(scene.asks());
+    scene.click(("encoding", 0_usize));
+    assert_eq!(scene.text(), "他 job\n");
+}

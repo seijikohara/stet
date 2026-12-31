@@ -101,7 +101,7 @@ impl Encoding {
     }
 
     /// Returns whether the encoding has only the characters of JIS.
-    pub(crate) fn is_japanese(self) -> bool {
+    pub fn is_japanese(self) -> bool {
         JAPANESE.contains(&self)
     }
 

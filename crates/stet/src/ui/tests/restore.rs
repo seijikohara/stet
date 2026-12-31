@@ -3,7 +3,7 @@
 use stet_core::document::{Encoding, KnownEncoding};
 
 use super::{
-    encodings::{CONVERTED, ROMANIAN, SHORT_TEXTS, encoded},
+    encodings::{CONVERTED, JOB, ROMANIAN, SHORT_TEXTS, encoded},
     *,
 };
 use crate::settings::SavedTab;
@@ -157,6 +157,21 @@ fn the_start_finds_the_encoding_of_a_changed_file_again(cx: &mut TestAppContext)
     scene.finish_start();
     assert!(scene.asks());
     assert!(scene.names().is_empty());
+}
+
+#[gpui_kit::test]
+fn an_uncertain_file_of_the_last_session_is_a_problem(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "job\n")]);
+    // The bytes decide the encoding, so the app does not remember it.
+    scene.open_bytes("a.md", &encoded("これは他 job\n", Encoding::EucJp));
+    scene.quit_at_once();
+    fs::write(scene.path("a.md"), JOB).unwrap();
+    scene.start();
+    scene.finish_start();
+    assert!(scene.asks());
+    assert_eq!(scene.problems(), ["a.md"]);
+    scene.click("cancel");
+    assert_eq!(scene.replace_and_undo("a.md", "作業"), JOB);
 }
 
 #[test]
