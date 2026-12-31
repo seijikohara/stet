@@ -2,6 +2,7 @@
 
 mod block;
 mod builder;
+mod callout;
 mod inline;
 mod presentation;
 #[cfg(test)]
@@ -11,8 +12,8 @@ use std::{ops::Range, sync::Arc};
 
 pub use self::{
     block::{
-        Alignment, Block, BlockKind, Callout, Code, Container, Definition, Item, Link, LinkKind,
-        Span, Style, Table,
+        Alignment, Block, BlockKind, Callout, CalloutTitle, Code, Container, Definition, Item,
+        Link, LinkKind, Span, Style, Table,
     },
     presentation::{Presentation, Run, TextStyle},
 };

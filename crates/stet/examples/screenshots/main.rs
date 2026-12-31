@@ -73,6 +73,23 @@ impl Scene<'_> {
         })
     }
 
+    /// Opens a file with these bytes outside the folder, which all pictures share.
+    fn open_other(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
+        let folder = self
+            .folder
+            .parent()
+            .context("The folder is in the home folder")?;
+        let path = folder.join(name);
+        std::fs::write(&path, bytes)?;
+        let shell = self.shell.clone();
+        self.update(|window, cx| {
+            let workspace = shell.read(cx).workspace().clone();
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_file(path, Target::Unchanged, window, cx);
+            });
+        })
+    }
+
     /// Presses keys, such as `cmd-k`.
     fn press(&mut self, keys: &'static str) -> Result<()> {
         for key in keys.split_whitespace() {
@@ -147,6 +164,22 @@ const OTHER: &[(&str, Act)] = &[
         scene.open("docs/start.md", "Tidewater runs")?;
         scene.press("cmd-2")?;
         scene.write("schedule")
+    }),
+    ("other-uncertain-search", |scene| {
+        // The bytes are `店名` in EUC-JP. The other pictures do not need the file.
+        let path = scene.folder.join("docs/uncertain.md");
+        std::fs::write(&path, b"\xC5\xB9\xCC\xBE")?;
+        scene.press("cmd-r cmd-2")?;
+        scene.write("schedule")?;
+        std::fs::remove_file(path)?;
+        Ok(())
+    }),
+    ("other-replace-in-folder", |scene| {
+        scene.open("docs/start.md", "Tidewater runs")?;
+        scene.press("cmd-2")?;
+        scene.write("job")?;
+        scene.click("replace-in-folder")?;
+        scene.write("task")
     }),
     ("other-find", |scene| {
         scene.open("docs/start.md", "Tidewater runs")?;
@@ -228,6 +261,26 @@ const OTHER: &[(&str, Act)] = &[
         scene.press("cmd-r")?;
         std::fs::write(&path, text)?;
         Ok(())
+    }),
+    ("other-encoding", |scene| {
+        // The bytes are the same as `､｢` in Shift_JIS.
+        scene.open_other("memo.md", b"# Memo\n\n\xA4\xA2\n")
+    }),
+    ("other-not-encodable", |scene| {
+        // The text is `これはメモです。` in Shift_JIS.
+        scene.open_other(
+            "memo.md",
+            b"\x82\xB1\x82\xEA\x82\xCD\x83\x81\x83\x82\x82\xC5\x82\xB7\x81B",
+        )?;
+        scene.write("😀")
+    }),
+    ("other-callouts", |scene| {
+        scene.open_other(
+            "memo.md",
+            b"# Memo\n\n> [!info]\n> The name is the title.\n\n\
+              > [!example]- A title with *emphasis*\n> - One\n> - Two\n\n\
+              > [!TIP]+ Another title\n> The color stays.\n",
+        )
     }),
     ("other-missing", |scene| {
         let path = scene.folder.join("docs/lost.md");

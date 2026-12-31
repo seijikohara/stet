@@ -5,7 +5,7 @@ use std::path::{Component, Path};
 use unicode_normalization::UnicodeNormalization as _;
 
 use super::{
-    Destination, Index, PageLink,
+    Destination, Index, PageLink, html,
     index::{FileKind, is_same_path},
     resolve::{WIKI_EXTENSION, joined},
 };
@@ -21,6 +21,8 @@ struct Notation<'a> {
     is_bracketed: bool,
     /// Whether the target has escapes instead of the characters outside ASCII.
     escapes_unicode: bool,
+    /// Whether the target is an attribute in HTML.
+    is_html: bool,
     /// Whether the target starts with `./`.
     has_dot: bool,
     /// The folder where a target with a slash at the start starts.
@@ -66,6 +68,7 @@ impl Index {
         let notation = Notation {
             is_bracketed: text[..link.destination.start].ends_with('<'),
             escapes_unicode: path.is_ascii() && !target.is_ascii(),
+            is_html: link.is_html,
             has_dot: path.starts_with("./"),
             base: base.copied().filter(|_| target.starts_with('/')),
         };
@@ -94,6 +97,8 @@ impl Index {
             is_special
                 || character.is_control()
                 || (ends_target && !notation.is_bracketed)
+                // In HTML, `&copy` is a sign, and an apostrophe can end the attribute.
+                || (notation.is_html && matches!(character, '&' | '\'' | '='))
                 || (notation.escapes_unicode && !character.is_ascii())
         })
     }
@@ -127,12 +132,14 @@ impl Index {
 /// Splits the text of a target before the `?` or the `#`.
 fn split_suffix(text: &str, link: &PageLink) -> (String, String) {
     let source = &text[link.destination.clone()];
-    // The text can contain the escapes of Markdown, such as `\#` and `&#35;`.
+    // The text can contain the escapes of Markdown or HTML, such as `\#` and `&#35;`.
     let has_escapes = source.contains(['\\', '&']) && source != link.target;
     let source = if has_escapes { &link.target } else { source };
     let is_sign = |character| character == '#' || (character == '?' && link.kind != LinkKind::Wiki);
     let (path, suffix) = source.split_at(source.find(is_sign).unwrap_or(source.len()));
-    let suffix = if has_escapes {
+    let suffix = if has_escapes && link.is_html {
+        html::escaped(suffix)
+    } else if has_escapes {
         encode(suffix, |character| " ()<>\\".contains(character))
     } else {
         suffix.to_owned()

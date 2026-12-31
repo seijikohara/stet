@@ -6,7 +6,9 @@ use gpui_kit::{
     Bounds, Font, FontStyle, FontWeight, Hsla, Pixels, Point, SharedString, Size, font, point, px,
     size,
 };
-use stet_core::markdown::{BlockKind, Callout, Container, Item, Presentation, Style as Format};
+use stet_core::markdown::{
+    BlockKind, CalloutTitle, Container, Item, Presentation, Style as Format,
+};
 
 use super::{
     BLANK_LINE, BULLET, Builder, CHECKBOX, HEADING_LINE, HEADING_SIZES, HEADING_SPACE,
@@ -129,8 +131,14 @@ impl Builder<'_> {
 
     /// Returns the position after the marks at the start of a line.
     pub(super) fn content_start(&self, line: &Range<usize>) -> usize {
-        // The mark `[!NOTE]` is the content of its line.
-        self.block.marks.iter().fold(line.start, |start, mark| {
+        // The mark `[!NOTE]` is the content of its line, also with a title after it.
+        let title = match &self.block.kind {
+            BlockKind::CalloutTitle(title) => Some(title.text.start),
+            _ => None,
+        };
+        let marks = self.block.marks.iter();
+        let marks = marks.filter(|mark| title.is_none_or(|title| mark.end != title));
+        marks.fold(line.start, |start, mark| {
             if line.start <= mark.start && mark.start <= start && start < mark.end {
                 mark.end.min(line.end)
             } else {
@@ -393,16 +401,20 @@ impl Builder<'_> {
         });
     }
 
-    pub(super) fn callout_title(&mut self, callout: Callout) {
+    pub(super) fn callout_title(&mut self, title: &CalloutTitle) {
         let height = self.line_height();
         let lines = self.block.lines();
         let line = &lines[0];
         let base = Base {
             weight: FontWeight::SEMIBOLD,
-            color: self.setting.style.callout(callout),
+            color: self.setting.style.callout(title.callout),
             ..self.base()
         };
         self.layout.height = height;
+        if self.reveal.is_inside() && !title.text.is_empty() {
+            self.layout.height = self.add_line(0, line, px(0.), &base, height, &[]);
+            return;
+        }
         if self.reveal.is_inside() {
             let base = Base {
                 color: self.setting.style.muted,
@@ -420,14 +432,18 @@ impl Builder<'_> {
         );
         self.layout.shapes.push(Shape::Icon {
             bounds,
-            icon: Icon::from(callout),
+            icon: Icon::from(title.callout),
             color: base.color,
         });
         let left = self.left + side + self.em(0.375);
-        self.add_label(callout_name(callout), &base, height, |_| {
-            point(left, px(0.))
-        });
-        self.add_empty_box(line, px(0.), &base, height);
+        if title.text.is_empty() {
+            self.add_label(title.name.clone(), &base, height, |_| point(left, px(0.)));
+            self.add_empty_box(line, px(0.), &base, height);
+        } else {
+            let before = std::mem::replace(&mut self.left, left);
+            self.layout.height = self.add_line(0, line, px(0.), &base, height, &[]);
+            self.left = before;
+        }
     }
 
     pub(super) fn html(&mut self) {
@@ -540,17 +556,6 @@ impl Builder<'_> {
                     .fill(bounds.dilate(-px(0.5)), style.muted, px(0.)),
             }
         }
-    }
-}
-
-/// Returns the word that the reader sees at the start of a callout.
-pub(super) fn callout_name(callout: Callout) -> &'static str {
-    match callout {
-        Callout::Note => "Note",
-        Callout::Tip => "Tip",
-        Callout::Important => "Important",
-        Callout::Warning => "Warning",
-        Callout::Caution => "Caution",
     }
 }
 

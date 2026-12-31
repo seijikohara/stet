@@ -28,7 +28,8 @@ pub struct ListState {
 impl ListState {
     pub fn new(cx: &App) -> Self {
         Self {
-            focus: cx.focus_handle(),
+            // The Tab key moves the keyboard to the list, and the arrow keys to its rows.
+            focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             cursor: None,
         }
@@ -84,9 +85,13 @@ pub trait Rows: Render + Sized {
 pub fn render<V: Rows>(
     view: &V,
     id: &'static str,
+    window: &Window,
     cx: &mut Context<V>,
 ) -> impl IntoElement + use<V> {
     let state = view.list();
+    // Without a selected row, the list itself shows that it has the keyboard.
+    let has_ring = state.cursor.is_none() && state.focus.is_focused(window);
+    let (ring_color, radius) = (cx.theme().ring, cx.theme().radius);
     let rows = uniform_list(
         ElementId::Name(id.into()),
         view.len(cx),
@@ -103,9 +108,9 @@ pub fn render<V: Rows>(
         .id((id, 0_usize))
         .role(Role::List)
         .aria_label(V::LABEL)
+        .test_support()
         .key_context(LIST_CONTEXT)
         .track_focus(&state.focus)
-        .tab_index(0)
         .on_action(cx.listener(|this, _: &SelectNext, _, cx| step(this, 1, cx)))
         .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| step(this, -1, cx)))
         .on_action(cx.listener(|this, _: &Confirm, window, cx| {
@@ -119,6 +124,10 @@ pub fn render<V: Rows>(
         .w_full()
         .child(rows)
         .child(Scrollbar::vertical(&state.scroll))
+        .when(has_ring, |this| {
+            let ring = div().absolute().inset_0().mx_2().rounded(radius);
+            this.child(ring.border_1().border_color(ring_color))
+        })
 }
 
 fn step<V: Rows>(view: &mut V, distance: isize, cx: &mut Context<V>) {

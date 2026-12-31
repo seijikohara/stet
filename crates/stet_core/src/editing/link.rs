@@ -3,13 +3,13 @@
 use std::ops::Range;
 
 use super::{
-    Placed, edit_around, edit_with_caret,
+    Placed, accepts_marks, edit_around, edit_with_caret,
     format::{removed_marks, selected_text},
     selected_blocks,
 };
 use crate::{
     document::{Document, Edit},
-    markdown::{BlockKind, Markdown, Style},
+    markdown::{Markdown, Style},
 };
 
 /// The start of the texts that a link can have as its target.
@@ -80,10 +80,6 @@ fn link_text<'a>(placed: &Placed<'a>, piece: &Range<usize>) -> Option<(Range<usi
 }
 
 fn accepts_link(placed: &Placed<'_>, piece: &Range<usize>) -> bool {
-    let is_text = matches!(
-        placed.block.kind,
-        BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Table(_) | BlockKind::Blank
-    );
     let is_free = placed.block.spans.iter().all(|span| {
         let is_apart = span.range.end <= piece.start || piece.end <= span.range.start;
         let is_inside = piece.start <= span.range.start && span.range.end <= piece.end;
@@ -94,7 +90,7 @@ fn accepts_link(placed: &Placed<'_>, piece: &Range<usize>) -> bool {
             _ => is_apart || is_inside || is_around,
         }
     });
-    is_text && is_free
+    accepts_marks(placed.block, piece) && is_free
 }
 
 fn has_paired_parentheses(url: &str) -> bool {
@@ -137,6 +133,28 @@ mod tests {
         );
         assert_eq!(toggled("[[a|b¦]]"), "b¦");
         assert_eq!(toggled("|a `b` c|"), "[a `b` c](|)");
+    }
+
+    #[test]
+    fn a_title_of_a_callout_can_have_a_link() {
+        let url = "https://a.example/b";
+        assert_eq!(
+            toggled("> [!info] My |title|\n> a"),
+            "> [!info] My [title](|)\n> a"
+        );
+        assert_eq!(
+            pasted("> [!info]- |My title|", url),
+            "> [!info]- [My title](https://a.example/b)|"
+        );
+        assert_eq!(
+            toggled("> [!info] [My| title](a.md)"),
+            "> [!info] My| title"
+        );
+        assert_eq!(toggled("> [!info] My |"), "> [!info] My [|]()");
+        // A reader does not see the name as text.
+        for text in ["> [!in|fo] My title", "> [!info]|", "> |[!NOTE]"] {
+            assert_eq!(toggled(text), "none", "{text}");
+        }
     }
 
     #[test]

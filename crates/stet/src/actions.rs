@@ -10,6 +10,8 @@ use stet_editor::{Command, InlineFormat, Run, Side};
 pub const WINDOW_CONTEXT: &str = "Stet";
 /// The key context of a list with rows that the user can select.
 pub const LIST_CONTEXT: &str = "StetList";
+/// The key context of a group of choices, such as the pages of the sidebar.
+pub const CHOICE_CONTEXT: &str = "StetChoice";
 /// The key context of the search above a document.
 pub const FIND_CONTEXT: &str = "StetFind";
 
@@ -49,8 +51,14 @@ actions!(
         Rename,
         /// Shows the file in the Finder.
         ShowInFinder,
+        /// Changes the encoding of the document to UTF-8.
+        ConvertToUtf8,
         /// Writes the document as a web page.
         ExportHtml,
+        /// Writes the document as a PDF file.
+        ExportPdf,
+        /// Prints the document.
+        Print,
         /// Copies the document or the selection with its formats.
         CopyHtml,
         /// Copies the document or the selection without marks.
@@ -67,6 +75,8 @@ actions!(
         Find,
         /// Searches in the document, and replaces the results.
         FindAndReplace,
+        /// Restores the files that the last command changed.
+        UndoFileChanges,
         /// Shows the next result of the search.
         FindNext,
         /// Shows the previous result of the search.
@@ -119,9 +129,9 @@ actions!(
         ApplyFinding,
         /// Keeps the text of the open finding.
         KeepFinding,
-        /// Moves the selection to the next row.
+        /// Moves the selection to the next row, or to the next choice.
         SelectNext,
-        /// Moves the selection to the previous row.
+        /// Moves the selection to the previous row, or to the previous choice.
         SelectPrevious,
         /// Opens the folder of the selected row.
         ExpandRow,
@@ -155,6 +165,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-cmd-s", SaveAs, window),
         KeyBinding::new("alt-cmd-r", ShowInFinder, window),
         KeyBinding::new("shift-cmd-e", ExportHtml, window),
+        // Command-P opens a document, as in other editors.
+        KeyBinding::new("alt-cmd-p", Print, window),
         KeyBinding::new("alt-cmd-c", CopyHtml, window),
         KeyBinding::new("cmd-w", CloseTab, window),
         KeyBinding::new("shift-cmd-w", CloseWindow, window),
@@ -207,6 +219,13 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("space", Confirm, list),
         KeyBinding::new("cmd-backspace", Remove, list),
     ]);
+    let choice = Some(CHOICE_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("right", SelectNext, choice),
+        KeyBinding::new("down", SelectNext, choice),
+        KeyBinding::new("left", SelectPrevious, choice),
+        KeyBinding::new("up", SelectPrevious, choice),
+    ]);
     cx.set_menus(menus());
 }
 
@@ -249,10 +268,14 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Save As…", SaveAs),
                 MenuItem::action("Rename…", Rename),
                 MenuItem::action("Show in Finder", ShowInFinder),
+                MenuItem::action("Convert to UTF-8", ConvertToUtf8),
                 MenuItem::separator(),
                 MenuItem::action("Export as HTML…", ExportHtml),
+                MenuItem::action("Export as PDF…", ExportPdf),
                 MenuItem::action("Copy as HTML", CopyHtml),
                 MenuItem::action("Copy as Plain Text", CopyPlainText),
+                MenuItem::separator(),
+                MenuItem::action("Print…", Print),
                 MenuItem::separator(),
                 MenuItem::action("Close Document", CloseTab),
                 MenuItem::action("Close Window", CloseWindow),
@@ -274,6 +297,8 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Find Next", FindNext),
                 MenuItem::action("Find Previous", FindPrevious),
                 MenuItem::action("Search in Folder", ShowSearch),
+                MenuItem::separator(),
+                MenuItem::action("Undo Changes of Files", UndoFileChanges),
             ],
         ),
         menu("Format", format_items()),
@@ -364,6 +389,8 @@ fn format_items() -> Vec<MenuItem> {
         item("Insert Row Below", Command::Row(Side::After)),
         item("Insert Column Before", Command::Column(Side::Before)),
         item("Insert Column After", Command::Column(Side::After)),
+        item("Delete Row", Command::DeleteRow),
+        item("Delete Column", Command::DeleteColumn),
         item("Align Table Columns", Command::AlignTable),
     ]
 }

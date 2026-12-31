@@ -2,13 +2,35 @@
 
 use std::{io, path::PathBuf};
 
+use crate::document::Encoding;
+
 /// Explains why a function of this crate failed. The messages are ready for the
 /// user.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The file has another encoding, or it is not a text.
-    #[error("The file is not UTF-8 text. Convert the file to UTF-8, and open it again")]
-    NotUtf8,
+    #[error(
+        "Stet does not know the encoding of the file. Convert the file to UTF-8, and open it \
+         again"
+    )]
+    UnknownEncoding,
+    /// The file can have one of several encodings. Pass one of them to
+    /// [`Contents::read_as`](crate::document::Contents::read_as).
+    #[error("Stet is not sure about the encoding of the file. Open the file, and select one")]
+    UncertainEncoding(Vec<Encoding>),
+    /// The encoding of the file does not have a character of the text.
+    #[error(
+        "Stet cannot save {}: {} has no character “{character}”. Convert the file to UTF-8, \
+         or remove the character", path.display(), encoding.label()
+    )]
+    Unencodable {
+        /// The file.
+        path: PathBuf,
+        /// The encoding of the file.
+        encoding: Encoding,
+        /// The first character that the file cannot contain.
+        character: char,
+    },
     /// Another application wrote the file after Stet read it.
     #[error(
         "Another application changed {}. Merge the changes before you save", .0.display()
@@ -29,6 +51,21 @@ pub enum Error {
         path: PathBuf,
         /// The explanation of the operating system.
         source: io::Error,
+    },
+    /// The operating system cannot write the file, and cannot delete the temporary file of
+    /// the save.
+    #[error(
+        "Stet cannot save {}: {source}. Stet also cannot delete its temporary file {}. Check \
+         the permissions of the folder, and delete the temporary file", path.display(),
+        temporary.display()
+    )]
+    Leftover {
+        /// The file.
+        path: PathBuf,
+        /// The explanation of the operating system.
+        source: io::Error,
+        /// The temporary file, which is next to the file.
+        temporary: PathBuf,
     },
     /// The operating system cannot move the file or the folder.
     #[error("Stet cannot move {}: {source}. Check the permissions of both folders", path.display())]

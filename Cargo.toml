@@ -21,6 +21,12 @@ gpui-kit = { version = "1.2.0", features = ["syntect"] }
 
 anyhow = "1"
 base64 = "0.23"
+block2 = "0.6"
+chardetng = "1"
+dispatch2 = { version = "0.3", default-features = false, features = ["objc2", "std"] }
+# Without the feature, the encoder compares each kanji with a complete table. A save then
+# needs a long time in a long document.
+encoding_rs = { version = "0.8", features = ["fast-kanji-encode"] }
 env_logger = "0.11"
 futures-channel = "0.3"
 icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
@@ -33,11 +39,23 @@ notify = { version = "9", default-features = false, features = ["macos_fsevent"]
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "WKNavigation",
+    "WKNavigationDelegate",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKWebpagePreferences",
+    "WKWebsiteDataStore",
+] }
 pulldown-cmark = { version = "0.13", default-features = false }
 raw-window-handle = "0.6"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
 strsim = "0.11"
 tempfile = "3"
 thiserror = "2"

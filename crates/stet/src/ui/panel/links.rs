@@ -284,7 +284,7 @@ impl Rows for Links {
 }
 
 impl Render for Links {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.rows.is_empty() {
             return Placeholder::new(IconName::Link, "No links")
                 .explanation("No document links to this one, and it has no link.")
@@ -293,7 +293,7 @@ impl Render for Links {
         }
         v_flex()
             .size_full()
-            .child(list::render(self, "links", cx))
+            .child(list::render(self, "links", window, cx))
             .into_any_element()
     }
 }

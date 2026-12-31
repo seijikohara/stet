@@ -42,8 +42,8 @@ pub enum BlockKind {
     Html,
     /// A horizontal rule.
     Rule,
-    /// The line `[!NOTE]` at the start of a callout.
-    CalloutTitle(Callout),
+    /// The line `[!NOTE]` or `[!info]- Title` at the start of a callout.
+    CalloutTitle(CalloutTitle),
     /// The destination of the reference links.
     Definition(Definition),
     /// One empty line.
@@ -140,6 +140,20 @@ pub enum Callout {
     Important,
     Warning,
     Caution,
+    /// A callout that GitHub does not know, such as `> [!info]`.
+    Other,
+}
+
+/// The first line of a callout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalloutTitle {
+    /// The kind of the callout.
+    pub callout: Callout,
+    /// The name of the callout with a capital letter, such as `Info`.
+    pub name: String,
+    /// The bytes of the text after the name. The reader sees a text that is not empty
+    /// instead of the name.
+    pub text: Range<usize>,
 }
 
 /// A formatted part of the text.
@@ -236,7 +250,8 @@ impl Block {
     }
 
     /// Returns the bytes of the parts with formatted text: the paragraph, the
-    /// heading, or each cell of the table. The other kinds have no such part.
+    /// heading, the title of a callout, or each cell of the table. The other kinds have
+    /// no such part.
     pub fn text_ranges(&self) -> Vec<Range<usize>> {
         match &self.kind {
             BlockKind::Paragraph | BlockKind::Heading(_) => {
@@ -244,6 +259,7 @@ impl Block {
                 self.unmarked(range).into_iter().collect()
             }
             BlockKind::Table(table) => table.rows.concat(),
+            BlockKind::CalloutTitle(title) if !title.text.is_empty() => vec![title.text.clone()],
             _ => Vec::new(),
         }
     }

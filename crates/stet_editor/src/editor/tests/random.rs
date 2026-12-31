@@ -56,7 +56,7 @@ fn check(layout: &BlockLayout, position: usize, text: &str) {
 /// The keys accept every document, and the insertion point stays visible.
 #[gpui_kit::test]
 fn the_keys_accept_unusual_documents(cx: &mut TestAppContext) {
-    const KEYS: [&str; 34] = [
+    const KEYS: [&str; 36] = [
         "left",
         "right",
         "up",
@@ -89,6 +89,8 @@ fn the_keys_accept_unusual_documents(cx: &mut TestAppContext) {
         "cmd-]",
         "ctrl-cmd-down",
         "ctrl-cmd-right",
+        "ctrl-cmd-backspace",
+        "ctrl-shift-cmd-backspace",
         "cmd-z",
         "shift-cmd-z",
     ];

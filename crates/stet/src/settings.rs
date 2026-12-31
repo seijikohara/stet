@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use gpui_kit::{App, BorrowAppContext as _, Global};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
-use stet_core::document::{Format, LineEnding};
+use stet_core::{
+    document::{Encoding, Fingerprint, Format, KnownEncoding, LineEnding},
+    library::moved,
+};
 
 /// The key in the user defaults.
 const KEY: &str = "settings";
@@ -16,6 +19,9 @@ const KEY: &str = "settings";
 const UNREADABLE_KEY: &str = "settings-unreadable";
 /// The number of folders that the app remembers.
 const FOLDER_LIMIT: usize = 20;
+/// The number of files whose selected encoding the app remembers. Every change of the
+/// settings writes all of them.
+const ENCODING_LIMIT: usize = 500;
 /// The text sizes of a document in pixels, from the smallest to the largest.
 pub const TEXT_SIZES: [u8; 9] = [13, 14, 15, 16, 17, 18, 20, 22, 25];
 const DEFAULT_TEXT_SIZE: u8 = 16;
@@ -36,6 +42,8 @@ pub struct Values {
     pub review: stet_review::Settings,
     pub reviews_english: bool,
     pub reviews_japanese: bool,
+    /// Whether the review asks macOS for the spelling of each word.
+    pub checks_spelling: bool,
 
     /// Whether a new document uses the line breaks of Windows.
     pub uses_crlf: bool,
@@ -47,6 +55,8 @@ pub struct Values {
     pub has_folder: bool,
     pub tabs: Vec<SavedTab>,
     pub active_tab: usize,
+    /// The encodings that the user selected. The last one is the most recent.
+    pub encodings: Vec<SelectedEncoding>,
     pub hides_sidebar: bool,
     pub hides_panel: bool,
 }
@@ -78,6 +88,61 @@ pub struct SavedTab {
     pub is_draft: bool,
     /// The insertion point in bytes.
     pub position: usize,
+    /// The encoding of the file that Stet last read or wrote. The document can have another
+    /// one for its next save. See [`KnownEncoding`] for the effect after a change of the file.
+    #[serde(flatten, with = "SavedKnownEncoding")]
+    pub known: KnownEncoding,
+}
+
+/// The encoding that the user selected for a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedEncoding {
+    pub path: PathBuf,
+    /// The encoding, and the file that Stet last read or wrote.
+    #[serde(flatten, with = "SavedKnownEncoding")]
+    pub known: KnownEncoding,
+}
+
+/// The fields of an encoding in the settings.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "KnownEncoding")]
+struct SavedKnownEncoding {
+    #[serde(with = "SavedEncoding", default)]
+    encoding: Encoding,
+    /// An older version of the app did not save the value. The encoding then works like the
+    /// one of a changed file.
+    #[serde(with = "SavedFingerprint", default, skip_serializing_if = "is_missing")]
+    fingerprint: Fingerprint,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Fingerprint")]
+struct SavedFingerprint(#[serde(getter = "fingerprint_text")] String);
+
+impl From<SavedFingerprint> for Fingerprint {
+    fn from(saved: SavedFingerprint) -> Self {
+        saved.0.into()
+    }
+}
+
+fn fingerprint_text(fingerprint: &Fingerprint) -> String {
+    fingerprint.as_str().to_owned()
+}
+
+fn is_missing(fingerprint: &Fingerprint) -> bool {
+    *fingerprint == Fingerprint::default()
+}
+
+/// The names of the encodings in the settings.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Encoding")]
+enum SavedEncoding {
+    Utf8,
+    Utf8WithMark,
+    Utf16Le,
+    Utf16Be,
+    ShiftJis,
+    EucJp,
 }
 
 impl TextWidth {
@@ -133,12 +198,14 @@ impl Default for Values {
             review: stet_review::Settings::default(),
             reviews_english: true,
             reviews_japanese: true,
+            checks_spelling: false,
             uses_crlf: false,
             reopens_folder: true,
             folders: Vec::new(),
             has_folder: false,
             tabs: Vec::new(),
             active_tab: 0,
+            encodings: Vec::new(),
             hides_sidebar: false,
             hides_panel: false,
         }
@@ -184,6 +251,36 @@ impl Values {
         self.has_folder = true;
     }
 
+    /// Returns the encoding that the user selected for a file.
+    pub fn selected_encoding(&self, path: &Path) -> Option<&KnownEncoding> {
+        let selected = self
+            .encodings
+            .iter()
+            .find(|selected| selected.path == path)?;
+        Some(&selected.known)
+    }
+
+    /// Remembers the encoding that the user selected for a file.
+    pub fn select_encoding(&mut self, path: &Path, known: KnownEncoding) {
+        self.encodings.retain(|known| known.path != path);
+        self.encodings.push(SelectedEncoding {
+            path: path.to_owned(),
+            known,
+        });
+        let outdated = self.encodings.len().saturating_sub(ENCODING_LIMIT);
+        self.encodings.drain(..outdated);
+    }
+
+    /// Follows a file or a folder to its new path. An older entry for the new path belongs to
+    /// a file that is gone.
+    pub fn move_encodings(&mut self, from: &Path, to: &Path) {
+        self.encodings
+            .retain(|known| known.path.starts_with(from) || !known.path.starts_with(to));
+        for known in &mut self.encodings {
+            known.path = moved(&known.path, from, to);
+        }
+    }
+
     /// Selects the next larger or smaller text.
     pub fn change_text_size(&mut self, is_larger: bool) {
         let larger = TEXT_SIZES.iter().find(|size| **size > self.text_size);
@@ -208,12 +305,12 @@ impl Values {
     /// Returns the properties of a new document.
     pub fn new_format(&self) -> Format {
         Format {
-            has_byte_order_mark: false,
             line_ending: if self.uses_crlf {
                 LineEnding::CrLf
             } else {
                 LineEnding::Lf
             },
+            ..Format::default()
         }
     }
 }
@@ -323,6 +420,73 @@ mod tests {
         assert_eq!(values.folders.len(), FOLDER_LIMIT);
     }
 
+    fn known(encoding: Encoding) -> KnownEncoding {
+        KnownEncoding::new(encoding, b"text")
+    }
+
+    #[test]
+    fn the_app_remembers_the_last_encodings() {
+        let mut values = Values::default();
+        let path = |number: usize| PathBuf::from(format!("/docs/{number}.md"));
+        for number in 0..ENCODING_LIMIT {
+            values.select_encoding(&path(number), known(Encoding::EucJp));
+        }
+        // The second selection for a file replaces the first one.
+        values.select_encoding(&path(0), known(Encoding::Utf8));
+        assert_eq!(values.encodings.len(), ENCODING_LIMIT);
+        let selected = |values: &Values, number| {
+            let known = values.selected_encoding(&path(number));
+            known.map(|known| known.encoding)
+        };
+        assert_eq!(selected(&values, 0), Some(Encoding::Utf8));
+        values.select_encoding(Path::new("/new.md"), known(Encoding::ShiftJis));
+        assert_eq!(values.encodings.len(), ENCODING_LIMIT);
+        assert_eq!(selected(&values, 1), None);
+        assert_eq!(selected(&values, 2), Some(Encoding::EucJp));
+
+        let text = serde_json::to_string(&values).unwrap();
+        assert_eq!(Values::read(&text), (values, true));
+    }
+
+    #[test]
+    fn an_encoding_of_an_older_version_has_no_file() {
+        let text = r#"{"encodings":[{"path":"/a.md","encoding":"EucJp"}]}"#;
+        let (values, is_complete) = Values::read(text);
+        assert!(is_complete);
+        let expected = KnownEncoding {
+            encoding: Encoding::EucJp,
+            fingerprint: Fingerprint::default(),
+        };
+        let path = Path::new("/a.md");
+        assert_eq!(values.selected_encoding(path), Some(&expected));
+    }
+
+    #[test]
+    fn an_encoding_follows_its_file() {
+        let mut values = Values::default();
+        for (path, encoding) in [
+            ("/a.md", Encoding::EucJp),
+            ("/docs/b.md", Encoding::Utf8),
+            ("/new/b.md", Encoding::ShiftJis),
+        ] {
+            values.select_encoding(Path::new(path), known(encoding));
+        }
+        values.move_encodings(Path::new("/docs"), Path::new("/new"));
+        values.move_encodings(Path::new("/a.md"), Path::new("/A.md"));
+        let selected = values.encodings.iter();
+        let selected: Vec<_> = selected
+            .map(|selected| (&*selected.path, selected.known.clone()))
+            .collect();
+        let expected = [
+            (Path::new("/A.md"), known(Encoding::EucJp)),
+            (Path::new("/new/b.md"), known(Encoding::Utf8)),
+        ];
+        assert_eq!(selected, expected);
+        // Another file can get the old name of a file.
+        values.move_encodings(Path::new("/other.md"), Path::new("/A.md"));
+        assert_eq!(values.selected_encoding(Path::new("/A.md")), None);
+    }
+
     #[test]
     fn the_text_size_has_limits() {
         let mut values = Values::default();
@@ -349,6 +513,8 @@ mod tests {
         let text = r#"{"line_spacing":"Double","uses_crlf":true,"text_size":"big","new":1}"#;
         assert_eq!(Values::read(text), (expected.clone(), false));
         assert_eq!(Values::read("{"), (Values::default(), false));
+        let text = r#"{"encodings":[{"path":"/a.md","encoding":"Future"}],"uses_crlf":true}"#;
+        assert_eq!(Values::read(text), (expected.clone(), false));
         let text = serde_json::to_string(&expected).unwrap();
         assert_eq!(Values::read(&text), (expected, true));
         // A newer version of the app can have more settings.

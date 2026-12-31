@@ -27,6 +27,7 @@ pub fn render(tab: &Entity<Tab>, cx: &App) -> Option<AnyElement> {
         return Some(conflict(tab, cx).into_any_element());
     }
     let (message, button) = problem(state.state())?;
+    let is_unencodable = matches!(state.state(), SaveState::Unencodable(_));
     let tab = tab.clone();
     let content = h_flex()
         .flex_1()
@@ -38,15 +39,24 @@ pub fn render(tab: &Entity<Tab>, cx: &App) -> Option<AnyElement> {
                 .outline()
                 .small()
                 .label(button)
-                .on_click(move |_, _, cx| tab.update(cx, Tab::try_again)),
+                .on_click(move |_, _, cx| {
+                    tab.update(cx, |tab, cx| {
+                        if is_unencodable {
+                            tab.convert_to_utf8(cx);
+                        } else {
+                            tab.try_again(cx);
+                        }
+                    });
+                }),
         )
-        .child(
+        // Another file would have the same encoding.
+        .children((!is_unencodable).then(|| {
             Button::new("save-as")
                 .outline()
                 .small()
                 .label("Save as…")
-                .on_click(dispatch(SaveAs)),
-        );
+                .on_click(dispatch(SaveAs))
+        }));
     let color = cx.theme().yellow;
     Some(banner(IconName::TriangleAlert, color, content, cx).into_any_element())
 }
@@ -58,6 +68,7 @@ fn problem(state: &SaveState) -> Option<(SharedString, &'static str)> {
         SaveState::Failed(error) | SaveState::Unreadable(error) => {
             Some((format!("{error}.").into(), "Try again"))
         }
+        SaveState::Unencodable(error) => Some((format!("{error}.").into(), "Convert to UTF-8")),
         SaveState::Missing => Some((
             "The file of this document is gone. Create it again, or save the text under \
              another name."

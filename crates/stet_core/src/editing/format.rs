@@ -2,10 +2,10 @@
 
 use std::ops::Range;
 
-use super::{Placed, edit_around, edit_with_caret, selected_blocks};
+use super::{Placed, accepts_marks, edit_around, edit_with_caret, selected_blocks};
 use crate::{
     document::{Document, Edit, Replacement},
-    markdown::{BlockKind, Markdown, Span, Style},
+    markdown::{Markdown, Span, Style},
     text,
 };
 
@@ -152,12 +152,10 @@ fn insert_marks(document: &Document, markdown: &Markdown, format: InlineFormat) 
     if let Some(span) = placed.block.spans.iter().rev().find(inside) {
         return edit_around(document, removed_marks(&placed, span));
     }
-    let accepts_text = matches!(
-        placed.block.kind,
-        BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Table(_) | BlockKind::Blank
-    );
     let is_code = |style: &Style| matches!(style, Style::Code);
-    if !accepts_text || placed.block.span_around(&position, is_code).is_some() {
+    if !accepts_marks(placed.block, &position)
+        || placed.block.span_around(&position, is_code).is_some()
+    {
         return None;
     }
     let (opening, closing) = format.marks("");
@@ -314,6 +312,15 @@ mod tests {
         assert_eq!(strong("- |"), "- **|**");
         assert_eq!(strong("カタ|カナ"), "**カタ|カナ**");
         assert_eq!(strong("漢|字"), "漢**|**字");
+    }
+
+    #[test]
+    fn formats_the_title_of_a_callout() {
+        assert_eq!(strong("> [!info] My |title|"), "> [!info] My **|title|**");
+        assert_eq!(strong("> [!info] My |"), "> [!info] My **|**");
+        assert_eq!(strong("> [!info] My **|**"), "> [!info] My ****|****");
+        assert_eq!(strong("> [!in|fo] My title"), "none");
+        assert_eq!(strong("> [!info]|"), "none");
     }
 
     #[test]

@@ -17,11 +17,11 @@ pub use self::{
     heading::set_heading,
     link::{link_to, toggle_link},
     list::{indent, insert_line_break, outdent, toggle_task},
-    table::{Side, align_table, insert_column, insert_row},
+    table::{Side, align_table, delete_column, delete_row, insert_column, insert_row},
 };
 use crate::{
     document::{Document, Edit, Replacement, Selection},
-    markdown::{Block, Markdown},
+    markdown::{Block, BlockKind, Markdown},
 };
 
 /// A block with its position in the text.
@@ -55,6 +55,18 @@ fn selected_blocks<'a>(
     let range = document.selection().range();
     (markdown.block_at(range.start)..=markdown.block_at(range.end))
         .map(|index| placed(markdown, index))
+}
+
+/// Returns whether a place in a block can have links and formats.
+fn accepts_marks(block: &Block, place: &Range<usize>) -> bool {
+    match &block.kind {
+        BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Table(_) | BlockKind::Blank => {
+            true
+        }
+        // The name before the title is not text.
+        BlockKind::CalloutTitle(title) => !title.text.is_empty() && title.text.start <= place.start,
+        _ => false,
+    }
 }
 
 /// Returns the position after the marks at the start of a line.
@@ -188,6 +200,8 @@ mod tests {
                 insert_row(&document, &markdown, Side::After),
                 insert_column(&document, &markdown, Side::Before),
                 insert_column(&document, &markdown, Side::After),
+                delete_row(&document, &markdown),
+                delete_column(&document, &markdown),
                 align_table(&document, &markdown),
             ];
             for edit in edits.iter().flatten() {

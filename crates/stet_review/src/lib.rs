@@ -14,12 +14,15 @@
 //!    problem, and [`Finding::advice`] explains how to fix it.
 //! 5. To fix the problem, replace the bytes of one [`Replacement`] in the
 //!    document. The positions of the other findings are then out of date.
+//! 6. For the rule [`Rule::Spelling`], pass each [`SpellingText`] to a spelling checker,
+//!    and create the findings from its [`UnknownWord`]s. [`review`] has no dictionary.
 //!
 //! [`Settings`] contains the choices of the user. [`Rule::ALL`] lists the rules
 //! for a settings page.
 
 #![forbid(unsafe_code)]
 
+mod dictionary;
 mod english;
 mod finding;
 mod glossary;
@@ -39,6 +42,7 @@ mod text;
 mod width;
 mod word;
 
+pub use dictionary::{SpellingText, UnknownWord};
 pub use finding::{Finding, Replacement, Severity};
 pub use prose::{Prose, ProseKind, Span, SpanKind};
 pub use rule::{Language, Rule};

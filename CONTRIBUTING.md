@@ -1,11 +1,14 @@
 # Contribute to Stet
 
-This document is for Rust developers who want to change Stet.
+The document is for Rust developers who want to change Stet.
+
+- **Language:** Stet is a native macOS app, written in Rust.
+- **User interface:** [GPUI](https://gpui.rs) draws the window on the GPU.
+- **Data:** The app keeps the settings as JSON in the user defaults of macOS. The drafts and the kept places are files in `~/Library/Application Support/Stet`.
 
 ## Build from source
 
-You need [rustup](https://rustup.rs) and the Xcode Command Line Tools.
-`rust-toolchain.toml` selects the Rust version.
+You need [rustup](https://rustup.rs) and the Xcode Command Line Tools. `rust-toolchain.toml` selects the Rust version.
 
 | Task | Command |
 | --- | --- |
@@ -14,18 +17,21 @@ You need [rustup](https://rustup.rs) and the Xcode Command Line Tools.
 | Run the tests | `cargo test --workspace` |
 | Run the linter | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | Format the code | `cargo fmt --all` |
+| Check the documentation of the code | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` |
 | Render the images of the documentation | `cargo run -p stet --example screenshots` |
 
-A build on your own Mac needs no approval.
-If the build fails with `xcrun: error: invalid active developer path`, run `xcode-select --install`.
+- **Approval:** A build on your own Mac needs no approval.
+- **Missing tools:** If the build fails with `xcrun: error: invalid active developer path`, run `xcode-select --install`.
 
 ### Render images
 
 The example `screenshots` draws the window with an invented manual, without a display and without your documents.
-It writes the images of the documentation to `docs/images`.
 
-- To draw all other states of the window too, add `-- --all`. The example writes them to `target/screenshots`.
-- To draw only some images, add a part of their names, such as `-- review`.
+| Images | Addition to the command | Folder |
+| --- | --- | --- |
+| The images of the documentation | None | `docs/images` |
+| The images of the documentation, and all other states of the window | `-- --all` | `docs/images` and `target/screenshots` |
+| Only some images | A part of their names, such as `-- review` | The folder of each selected image |
 
 ### Measure the speed
 
@@ -35,88 +41,144 @@ It writes the images of the documentation to `docs/images`.
 | One keystroke without the window | `cargo run --release -p stet_core --example measure -- FILE` |
 | The index and the search of a folder | `cargo run --release -p stet_core --example measure_library` |
 
-The last command creates a temporary folder with 5,000 files.
+The example `measure_library` creates a temporary folder with 5,000 files.
 
 ## Source code
 
+The workspace has five crates:
+
+| Crate | Content | Rule |
+| --- | --- | --- |
+| `crates/stet_core` | Documents, Markdown, edits, folders, and the HTML export | No `unsafe` code, and no dependency on GPUI or on the frameworks of macOS |
+| `crates/stet_review` | The rules for English and Japanese text | No `unsafe` code, and no knowledge of Markdown |
+| `crates/stet_editor` | The view that shows and edits a document | No `unsafe` code |
+| `crates/stet_macos` | The calls to macOS: settings, Finder, file events, spelling, print, window position, and the question before the app quits | All `unsafe` code of the workspace, and no dependency on GPUI |
+| `crates/stet` | The app: window, commands, settings, drafts, and the state of the open documents | Calls to macOS only through `stet_macos` or GPUI |
+
+The arrows show the dependencies between the crates:
+
+```mermaid
+flowchart TD
+    stet["stet: the app"]
+    editor["stet_editor: the view of a document"]
+    review["stet_review: the rules"]
+    macos["stet_macos: the calls to macOS"]
+    core["stet_core: documents and folders"]
+    stet --> editor
+    stet --> review
+    stet --> macos
+    stet --> core
+    editor --> core
+```
+
+Each change of the text starts a review and a save:
+
+```mermaid
+flowchart TD
+    change["The user changes the text"]
+    analysis["After 0.4 s, analysis.rs passes the text blocks to stet_review"]
+    spelling["If the spelling check is on, spelling.rs asks macOS for unknown words"]
+    marks["tab.rs shows the marks in the editor"]
+    save["After 1 s, tab.rs starts the save"]
+    compare{"Did another app change the file?"}
+    replace["contents.rs replaces the file in one step"]
+    merge["merge.rs merges both versions"]
+    conflict{"Did both sides change the same lines?"}
+    decision["The user selects a version"]
+    change --> analysis --> marks
+    analysis --> spelling --> marks
+    change --> save --> compare
+    compare -- No --> replace
+    compare -- Yes --> merge --> conflict
+    conflict -- No --> save
+    conflict -- Yes --> decision --> save
+```
+
+### Scripts and workflows
+
 | Path | Content |
 | --- | --- |
-| `crates/stet_core` | Documents, Markdown, edits, folders, and the HTML export. It contains no `unsafe` code, and it does not depend on macOS or GPUI. |
-| `crates/stet_review` | The rules for English and Japanese text. It contains no `unsafe` code, and it does not read Markdown. |
-| `crates/stet_editor` | The view that shows and edits a document |
-| `crates/stet_macos` | The calls to macOS: settings, Finder, file events, window position, and the question before the app quits. All `unsafe` code is in this crate. |
-| `crates/stet` | The app: window, commands, settings, drafts, and the state of the open documents |
 | `script/bundle` | Creates and signs the app bundle |
 | `script/third-party-licenses` | Collects the licenses of the dependencies for the app bundle |
 | `.github/workflows/ci.yml` | Checks each pull request and each commit on `develop` |
-| `.github/workflows/build.yml` | Tests a commit and builds the app bundle for the next two workflows |
+| `.github/workflows/build.yml` | Tests a commit, and builds the app bundle for `nightly.yml` and `release.yml` |
 | `.github/workflows/nightly.yml` | Replaces the nightly build |
 | `.github/workflows/release.yml` | Publishes a release |
 
-These modules contain the most important decisions:
+### Modules
+
+The modules in the table contain the most important decisions:
 
 | Module | Content |
 | --- | --- |
 | `stet_core/src/document` | The text, the undo steps, the merge with another version, and the safe replacement of a file |
+| `stet_core/src/document/encoding.rs` | Finds the encoding of a file, replaces similar signs in the typed text, and refuses text that the encoding would change |
+| `stet_core/src/document/known.rs` | Connects a known encoding with the bytes of the file. After a change by another app, the encoding decides only about a file without Japanese text, and can add a question |
 | `stet_core/src/document/conflict.rs` | Moves the open conflicts with each change of the text |
 | `stet_core/src/markdown` | Divides the text into blocks, and updates only the changed blocks |
 | `stet_core/src/editing` | Changes formats, lists, and tables with the smallest edit |
-| `stet_core/src/library` | Reads a folder, resolves links, finds broken links, and plans a rename |
+| `stet_core/src/library` | Reads a folder, resolves links, finds broken links, and plans a rename or a replacement |
 | `stet_core/src/export` | Writes HTML and plain text |
 | `stet_review/src/rule.rs` | Lists the rules with their titles |
 | `stet_review/src/english.rs`, `passive.rs` | The rules for English sentences |
+| `stet_review/src/dictionary.rs` | Selects the words for the spelling checker of macOS |
 | `stet_review/src/japanese.rs`, `style.rs`, `width.rs` | The rules for Japanese sentences |
 | `stet_editor/src/block.rs` | Decides which Markdown signs are visible, and places the text |
-| `stet_editor/src/flow.rs` | Keeps the positions of the blocks, and draws only the visible ones |
+| `stet_editor/src/flow.rs` | Keeps the positions of the blocks, and draws only the visible blocks |
+| `stet_macos/src/print.rs` | Draws an exported page with WebKit, and prints the page or writes a PDF file |
 | `stet/src/model/tab.rs` | Saves a document, and reacts to changes by other apps |
 | `stet/src/model/saving.rs` | Saves the documents before a command closes, moves, or deletes them |
-| `stet/src/model/session.rs` | Finds the documents for the next start, and skips them after a crash |
+| `stet/src/model/workspace/changes.rs` | Changes many files, and restores the files in one step |
+| `stet/src/model/session.rs` | Finds the documents for the next start, and skips the documents after a crash |
 | `stet/src/quit.rs` | Answers macOS before the app quits |
 | `stet/src/model/analysis.rs` | Connects the Markdown blocks with the review |
+| `stet/src/model/spelling.rs` | Asks macOS only for the paragraphs that changed |
 | `stet/src/model/kept.rs` | Remembers the places that the user keeps |
 
 ### Rules for a change
 
 - **No other changes in a file:** An edit must never touch text outside its place. Add a test that compares the complete file.
-- **No network:** Do not add an HTTP client, and do not load images from an address. If this changes, change the section Privacy in the README.
+- **No network:** Do not add an HTTP client, and do not load images from an address. A change of the rule also needs a change of the section [Privacy](README.md#privacy).
 - **No Markdown in the review:** `stet_review` receives blocks of text and the position of each sign.
-- **No macOS calls outside `stet_macos`:** The other crates use GPUI or the standard library.
+- **No calls to the frameworks of macOS outside `stet_macos`:** The other crates use GPUI or the standard library.
 - **Few false findings:** A rule must skip the cases that it cannot decide. Add a test for the correct sentences too.
 - **A next step in each finding and error:** Describe the cause in plain words, and tell the user what to do.
-- **A new rule in all places:** Add it to `Rule::ALL`, and describe it in the [user guide](docs/guide.md#rules-of-the-review).
+- **A new rule in all places:** Add the rule to `Rule::ALL`, and describe the rule in the [user guide](docs/guide.md#rules-of-the-review).
 - **Invented text in tests and images:** Never add real documents or names to the repository.
 - **A reason for each `unsafe` block:** Describe in a `SAFETY` comment why the call is correct.
 
 ## Sign the app with your own certificate
 
-`script/bundle` creates an ad hoc signature by default.
-macOS then cannot recognize a new build as the same app, so each build can need the permissions again.
-A certificate from your own keychain solves this problem on your own Mac:
+By default, `script/bundle` creates an ad hoc signature.
+macOS cannot recognize two builds with an ad hoc signature as the same app, so each build can need the permissions again.
+A certificate from your own keychain gives your builds the same identity on your own Mac:
 
 1. Open **Keychain Access**, and select **Keychain Access** > **Certificate Assistant** > **Create a Certificate**.
 2. Enter a name, such as `Stet Development`.
-3. Select the identity type **Self Signed Root** and the certificate type **Code Signing**.
-4. Run the script with the name of the certificate:
+3. Select the identity type **Self Signed Root**.
+4. Select the certificate type **Code Signing**.
+5. Run the script with the name of the certificate:
 
    ```sh
    CODESIGN_IDENTITY="Stet Development" script/bundle
    ```
 
-Never add a certificate or its private key to the repository.
+> [!CAUTION]
+> Never add a certificate or its private key to the repository.
 
 ## Branches
 
-| Branch | Content | A new commit publishes |
+| Branch | Content | Effect of each new commit |
 | --- | --- | --- |
-| `develop` | The latest state. This is the default branch. | The prerelease `nightly`, which replaces the previous one |
-| `main` | The released state | A release with a new tag |
+| `develop` | The latest state. `develop` is the default branch. | A workflow replaces the prerelease `nightly`. |
+| `main` | The released state | A workflow publishes a release with a new tag. |
 
 To submit a change:
 
 1. Create a branch from `develop`.
-2. Use [Conventional Commits](https://www.conventionalcommits.org) for the commit messages.
+2. Write the commit messages in the format of [Conventional Commits](https://www.conventionalcommits.org).
 3. Open a pull request to `develop`.
-4. Merge the pull request with **Squash and merge** or **Rebase and merge** after the check succeeds.
+4. After the check succeeds, merge the pull request with **Squash and merge** or **Rebase and merge**.
 
 ## Publish a release
 
@@ -126,30 +188,41 @@ To submit a change:
    gh pr create --base main --head develop --title "Release" --body ""
    ```
 
-2. Merge the pull request with **Create a merge commit** after the check succeeds.
+2. After the check succeeds, merge the pull request with **Create a merge commit**.
 
 The release workflow then tests the commit, builds the app, and creates the tag and the release.
-The tag has the format `vYYYY.MM.DD-N`, for example `v2026.12.28-1`.
-The date is the date in Japan. `N` counts the releases of that day and starts at 1.
 
-To build the same commit again, run `gh workflow run release.yml --ref main`.
-The new release gets the next number.
+- **Format of the tag:** `vYYYY.MM.DD-N`, for example `v2026.12.28-1`
+- **Date:** The date in Japan at the start of the workflow
+- **Number:** `N` counts the releases of the date and starts at 1.
 
-The [Homebrew tap](https://github.com/seijikohara/homebrew-tap) looks for a new release once a day.
-To update the cask immediately, run `gh workflow run update.yml --repo seijikohara/homebrew-tap`.
-
-If the release workflow fails, no release appears. Correct the cause, and run the workflow again.
-If the nightly workflow fails, the previous nightly build stays available.
+| Situation | Action |
+| --- | --- |
+| You want to build the same commit again. | Run `gh workflow run release.yml --ref main`. The release gets the next number. |
+| You want to update the cask before the daily update of the [Homebrew tap](https://github.com/seijikohara/homebrew-tap). | Run `gh workflow run update.yml --repo seijikohara/homebrew-tap`. |
+| The release workflow fails. | Correct the cause, and run the workflow again. A failed workflow publishes no release. |
+| The nightly workflow fails. | Correct the cause, and run the workflow again. The previous nightly build stays available. |
 
 ## Protected branches and tags
 
 [Rulesets](https://github.com/seijikohara/stet/rules) protect the branches and the release tags.
-They apply to everyone, including administrators.
+The rules apply to everyone, including administrators.
 
 | Ruleset | Target | Rules |
 | --- | --- | --- |
-| `develop` | `develop` | No deletion and no force push. Changes need a pull request, a successful check, and a linear history. |
-| `main` | `main` | No deletion and no force push. Changes need a pull request, a successful check, and a merge commit. |
-| `release tags` | `v*` | A tag cannot move, and nobody can delete it. |
+| `develop` | `develop` | No deletion and no force push. A change needs a pull request, a successful check, and a linear history. |
+| `main` | `main` | No deletion and no force push. A change needs a pull request, a successful check, and a merge commit. |
+| `release tags` | `v*` | Nobody can move or delete a tag. |
 
-The tag `nightly` has no protection, because it moves with each nightly build.
+The tag `nightly` has no protection, because each nightly build moves the tag.
+
+## Write the documents
+
+The [document standard](https://github.com/seijikohara/homebrew-tap/blob/main/docs/document-standard.md) applies to all apps of the Homebrew tap.
+The most important rules:
+
+- **Sentences:** Write one fact in each sentence, in the active voice, with at most 25 words.
+- **Nouns:** Repeat the noun instead of a demonstrative such as `this` or `those`.
+- **Facts:** State measured values and conditions. Do not state an opinion or a guess.
+- **Form:** Prefer a list or a table to a long explanation.
+- **README:** Describe what the app does for its user. Technical elements belong in `CONTRIBUTING.md`.

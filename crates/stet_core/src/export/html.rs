@@ -2,11 +2,13 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use super::{HtmlExport, HtmlOptions, Images, callout_title, checkbox, image, is_comment};
+use super::{HtmlExport, HtmlOptions, Images, checkbox, image, is_comment};
 use crate::{
     highlight::{TokenKind, highlight},
     library::{Heading, Page},
-    markdown::{Alignment, Block, BlockKind, Container, Link, LinkKind, Markdown, Style, Table},
+    markdown::{
+        Alignment, Block, BlockKind, Callout, Container, Link, LinkKind, Markdown, Style, Table,
+    },
     script::is_japanese,
     statistics::Statistics,
     url::{self, encode},
@@ -14,6 +16,10 @@ use crate::{
 };
 
 const STYLE_SHEET: &str = include_str!("style.css");
+
+/// Prevents scripts and requests. The styles and the images inside the page stay visible.
+const OFFLINE_POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" \
+     content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">\n";
 
 /// The schemes that cannot start a program.
 const SAFE_SCHEMES: [&str; 4] = ["http", "https", "mailto", "tel"];
@@ -59,8 +65,13 @@ pub(super) fn document(page: &Page, markdown: &Markdown, options: &HtmlOptions) 
     } else {
         ("", "Contents")
     };
+    let policy = if options.is_offline {
+        OFFLINE_POLICY
+    } else {
+        ""
+    };
     writer.html = format!(
-        "<!DOCTYPE html>\n<html{language}>\n<head>\n<meta charset=\"utf-8\">\n\
+        "<!DOCTYPE html>\n<html{language}>\n<head>\n<meta charset=\"utf-8\">\n{policy}\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <title>{}</title>\n<style>\n{STYLE_SHEET}</style>\n</head>\n<body>\n",
         escaped(&page.title)
@@ -198,8 +209,8 @@ impl<'a> Writer<'a> {
                 None => self.push_block(block, part, starts[group.start]),
                 Some(Container::Quote { callout }) => {
                     let class = callout.map(|callout| {
-                        let name = callout_title(callout).to_lowercase();
-                        format!(" class=\"callout {name}\"")
+                        let name = callout_class(callout);
+                        format!(" class=\"callout{name}\"")
                     });
                     let class = class.filter(|_| self.is_document()).unwrap_or_default();
                     self.push(&format!("<blockquote{class}>\n"));
@@ -311,9 +322,14 @@ impl<'a> Writer<'a> {
                 }
             }
             BlockKind::Rule => self.push("<hr>\n"),
-            BlockKind::CalloutTitle(callout) => {
-                let title = callout_title(*callout);
-                self.push(&format!("<p><strong>{title}</strong></p>\n"));
+            BlockKind::CalloutTitle(title) => {
+                self.push("<p><strong>");
+                if title.text.is_empty() {
+                    self.push(&escaped(&title.name));
+                } else {
+                    self.push_text(block, part);
+                }
+                self.push("</strong></p>\n");
             }
             BlockKind::FrontMatter | BlockKind::Definition(_) | BlockKind::Blank => {}
         }
@@ -584,6 +600,18 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// Returns the class for the color of a callout.
+const fn callout_class(callout: Callout) -> &'static str {
+    match callout {
+        Callout::Note => " note",
+        Callout::Tip => " tip",
+        Callout::Important => " important",
+        Callout::Warning => " warning",
+        Callout::Caution => " caution",
+        Callout::Other => "",
+    }
+}
+
 /// Returns the number of blocks that belong to the same container at `depth`.
 fn group_length(blocks: &[Selected<'_>], depth: usize) -> usize {
     let Some(((first, _), rest)) = blocks.split_first() else {
@@ -728,9 +756,23 @@ mod tests {
                  <tr><td style=\"text-align: right\"><em>1</em></td><td></td></tr>\n</table>\n",
             ),
             (
+                ">\n> [!NOTE]\n> a\n",
+                "<blockquote>\n<p>[!NOTE]\na</p>\n</blockquote>\n",
+            ),
+            (
                 "> [!NOTE]\n> a\n",
                 "<blockquote class=\"callout note\">\n<p><strong>Note</strong></p>\n\
                  <p>a</p>\n</blockquote>\n",
+            ),
+            (
+                "> [!info]-\n> a\n",
+                "<blockquote class=\"callout\">\n<p><strong>Info</strong></p>\n\
+                 <p>a</p>\n</blockquote>\n",
+            ),
+            (
+                "> [!NOTE]+ The *title*\n> a\n",
+                "<blockquote class=\"callout note\">\n\
+                 <p><strong>The <em>title</em></strong></p>\n<p>a</p>\n</blockquote>\n",
             ),
             (
                 "> a\n\n> b\n",
@@ -917,6 +959,21 @@ mod tests {
             export.linked_images,
             ["gone.png", "https://a.example/c.png", "secret.txt"]
         );
+    }
+
+    #[test]
+    fn an_offline_page_prevents_requests() {
+        const POLICY: &str = "default-src 'none'; img-src data:";
+        let offline = HtmlOptions {
+            is_offline: true,
+            ..HtmlOptions::default()
+        };
+        let html = export("![a](https://a.example/a.png)", &offline).html;
+        // A later policy would not apply to the parts before it.
+        let (head, _) = html.split_once("<title>").unwrap();
+        assert!(head.contains(POLICY));
+        let html = export("a", &HtmlOptions::default()).html;
+        assert!(!html.contains(POLICY));
     }
 
     #[test]

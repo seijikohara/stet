@@ -197,7 +197,8 @@ impl FindBar {
             return;
         }
         // An invalid expression has no results.
-        let Ok(pattern) = Pattern::new(&self.query) else {
+        let encoding = self.tab.read(cx).format(cx).encoding;
+        let Ok(pattern) = Pattern::for_encoding(&self.query, encoding) else {
             return;
         };
         let editor = self.tab.read(cx).editor().clone();
@@ -223,7 +224,7 @@ impl FindBar {
             self.error = None;
             Vec::new()
         } else {
-            match Pattern::new(&self.query) {
+            match Pattern::for_encoding(&self.query, document.format().encoding) {
                 Ok(pattern) => {
                     self.error = None;
                     pattern.matches(document.text()).collect()

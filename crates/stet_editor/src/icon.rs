@@ -35,7 +35,7 @@ pub(crate) enum Icon {
 impl From<Callout> for Icon {
     fn from(callout: Callout) -> Self {
         match callout {
-            Callout::Note => Self::Note,
+            Callout::Note | Callout::Other => Self::Note,
             Callout::Tip => Self::Tip,
             Callout::Important => Self::Important,
             Callout::Warning => Self::Warning,

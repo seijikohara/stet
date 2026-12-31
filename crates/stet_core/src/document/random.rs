@@ -46,7 +46,7 @@ fn read(source: &str) -> Contents {
 }
 
 fn written(document: &Document) -> String {
-    String::from_utf8(document.contents().to_bytes()).unwrap()
+    String::from_utf8(document.contents().to_bytes().unwrap()).unwrap()
 }
 
 /// Returns the line break of all lines when it is the same everywhere.
@@ -277,7 +277,7 @@ impl Session {
         if saved == disk {
             return;
         }
-        let base = split(&String::from_utf8(saved.to_bytes()).unwrap());
+        let base = split(&String::from_utf8(saved.to_bytes().unwrap()).unwrap());
         let theirs = split(&self.disk);
         let ours = split(&written(&self.document));
         if let Some(new) = conversion(&base, &theirs) {
@@ -422,7 +422,7 @@ impl Session {
     fn save(&mut self) {
         self.check_file();
         let contents = self.document.contents();
-        self.disk = String::from_utf8(contents.to_bytes()).unwrap();
+        self.disk = String::from_utf8(contents.to_bytes().unwrap()).unwrap();
         self.document.mark_saved(contents);
         assert!(!self.document.is_modified());
         assert_eq!(read(&self.disk), self.document.saved_contents());
@@ -519,7 +519,7 @@ fn every_file_keeps_its_bytes() {
             document.select(Selection { anchor, head });
             document.replace(None, random.part());
             let contents = document.contents();
-            let disk = Contents::from_bytes(contents.to_bytes()).unwrap();
+            let disk = Contents::from_bytes(contents.to_bytes().unwrap()).unwrap();
             document.mark_saved(contents);
             assert_eq!(disk, document.saved_contents());
         }

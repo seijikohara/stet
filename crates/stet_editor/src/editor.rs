@@ -258,6 +258,8 @@ impl Editor {
             Command::Outdent => editing::outdent(document, markdown),
             Command::Row(side) => editing::insert_row(document, markdown, side),
             Command::Column(side) => editing::insert_column(document, markdown, side),
+            Command::DeleteRow => editing::delete_row(document, markdown),
+            Command::DeleteColumn => editing::delete_column(document, markdown),
             Command::AlignTable => editing::align_table(document, markdown),
             Command::Apply(edit) => Some(edit),
             Command::Undo => return self.change(Document::undo, window, cx),
@@ -271,6 +273,12 @@ impl Editor {
     /// Records that the file now has these contents.
     pub fn mark_saved(&mut self, contents: Contents, cx: &mut Context<Self>) {
         self.document.mark_saved(contents);
+        cx.notify();
+    }
+
+    /// Selects UTF-8 for the next save.
+    pub fn convert_to_utf8(&mut self, cx: &mut Context<Self>) {
+        self.document.convert_to_utf8();
         cx.notify();
     }
 
