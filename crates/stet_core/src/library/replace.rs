@@ -2,7 +2,9 @@
 
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-use super::{Excerpt, FileChange, Index, Pattern, SearchQuery, change::new_ranges, excerpt};
+use super::{
+    Excerpt, FileChange, Index, SearchQuery, change::new_ranges, excerpt, search::Patterns,
+};
 use crate::{
     Control, Error,
     document::{Contents, Document, Edit, Encoding, Replacement, Selection},
@@ -24,9 +26,9 @@ pub struct FileReplacement {
 
 impl Index {
     /// Returns the replacements of all matches of a query with `template`, which has the
-    /// syntax of [`Pattern::replace`]. The function does not change the disk.
+    /// syntax of [`Pattern::replace`](super::Pattern::replace). The function does not change the disk.
     ///
-    /// `unsaved` has the text of the open documents that differs from the disk. A match
+    /// `unsaved` has the open documents whose contents differ from the disk. A match
     /// that is equal to its new text needs no replacement.
     ///
     /// # Errors
@@ -37,18 +39,22 @@ impl Index {
         &self,
         query: &SearchQuery,
         template: &str,
-        unsaved: &HashMap<Arc<Path>, String>,
+        unsaved: &HashMap<Arc<Path>, Contents>,
         control: &Control,
     ) -> Result<Vec<FileReplacement>, Error> {
-        let pattern = Pattern::new(query)?;
-        let files = parallel::map(&self.pages(), control, |(path, page)| {
-            let text = unsaved.get(*path).unwrap_or(&page.text);
+        let patterns = Patterns::new(query)?;
+        let files = parallel::map(&self.files_with_pages(), control, |(file, page)| {
+            let (text, encoding) = unsaved.get(&file.path).map_or_else(
+                || (page.text.as_str(), file.encoding),
+                |contents| (contents.text(), contents.format.encoding),
+            );
+            let pattern = patterns.get(encoding);
             let matches: Vec<_> = pattern
                 .matches(text)
                 .take_while(|_| !control.is_canceled())
                 .collect();
             let edit = pattern.replace(text, &matches, template, Selection::default());
-            let mut replacements = edit.replacements;
+            let mut replacements = edit.adapted(encoding).into_owned().replacements;
             replacements.retain(|new| text[new.range.clone()] != new.text);
             if replacements.is_empty() {
                 return None;
@@ -56,10 +62,10 @@ impl Index {
             let after = replaced(text, &replacements);
             let ranges: Vec<_> = new_ranges(&replacements).collect();
             Some(FileReplacement {
-                path: Arc::clone(path),
+                path: Arc::clone(&file.path),
                 excerpts: excerpt::excerpts(&after, &ranges),
                 replacements,
-                text: text.clone(),
+                text: text.to_owned(),
             })
         })?;
         Ok(files.into_iter().flatten().collect())
@@ -77,12 +83,13 @@ impl Index {
         query: &SearchQuery,
         control: &Control,
     ) -> Result<Vec<Arc<Path>>, Error> {
-        let pattern = Pattern::new(query)?;
+        let patterns = Patterns::new(query)?;
         let files = parallel::map(self.problems(), control, |problem| {
             let Err(Error::UncertainEncoding(encodings)) = Contents::read(&problem.path) else {
                 return None;
             };
             let has_match = |encoding: &Encoding| {
+                let pattern = patterns.get(*encoding);
                 Contents::read_as(&problem.path, Some(*encoding))
                     .is_ok_and(|contents| pattern.matches(contents.text()).next().is_some())
             };
@@ -241,7 +248,8 @@ mod tests {
         let folder = Folder::new(&[("a.md", "job")]);
         let index = folder.open().index();
         let path = Arc::clone(&index.files()[0].path);
-        let unsaved = HashMap::from([(path, "job\njob".to_owned())]);
+        let contents = Contents::new("job\njob", Format::default());
+        let unsaved = HashMap::from([(path, contents)]);
         let files = index
             .replace(&query("job"), "task", &unsaved, &Control::default())
             .unwrap();
@@ -309,6 +317,42 @@ mod tests {
         assert_eq!(document.contents().to_bytes().unwrap(), changed);
         document.apply(&change.undo_edit(&document).unwrap());
         assert_eq!(document.text(), "job です");
+    }
+
+    #[test]
+    fn a_query_gets_the_form_of_the_encoding() {
+        let folder = Folder::new(&[("a.md", "9〜17"), ("b.md", "9～17"), ("c.md", "")]);
+        let c = folder.path("c.md");
+        fs::write(&c, shift_jis("9～17、です")).unwrap();
+        // The bytes of the file have two meanings.
+        let d = folder.path("d.md");
+        fs::write(&d, shift_jis("9～17 ｶﾀｶﾅ")).unwrap();
+        let index = folder.open().index();
+        let control = Control::default();
+        let regex = SearchQuery {
+            is_regex: true,
+            ..query(r"(\d)〜(\d+)")
+        };
+        for query in [query("9〜17"), regex] {
+            let found = index.search(&query, 10, &control).unwrap().files;
+            let paths: Vec<_> = found.iter().map(|file| &*file.path).collect();
+            assert_eq!(paths, [folder.path("a.md"), c.clone()]);
+            let uncertain = index.uncertain_matches(&query, &control).unwrap();
+            assert_eq!(uncertain, [Arc::from(d.as_path())]);
+        }
+        let files = plan(&folder, &query("9〜17"), "8〜16");
+        assert_eq!(files[1].excerpts[0].text, "8～16、です");
+        files[1].apply().unwrap();
+        assert_eq!(fs::read(&c).unwrap(), shift_jis("8～16、です"));
+        // The same sign needs no replacement.
+        let same = plan(&folder, &query("〜"), "〜");
+        assert_eq!(same, []);
+        // The user converted the open document to UTF-8, and did not save it yet.
+        let contents = Contents::new("8〜16、です", Format::default());
+        let unsaved = HashMap::from([(Arc::from(c.as_path()), contents)]);
+        let index = folder.open().index();
+        let files = index.replace(&query("8〜16"), "7〜15", &unsaved, &control);
+        assert_eq!(files.unwrap()[0].excerpts[0].text, "7〜15、です");
     }
 
     #[test]

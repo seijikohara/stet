@@ -12,6 +12,7 @@ use futures_channel::oneshot;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Window};
 use stet_core::{
     Control, Error,
+    document::Contents,
     library::{FileChange, FileReplacement, Index, Renamed, SearchQuery},
 };
 
@@ -173,13 +174,13 @@ fn run(
 }
 
 impl Workspace {
-    /// Returns the text of the documents that differ from their files.
-    pub fn unsaved_texts(&self, cx: &App) -> HashMap<Arc<Path>, String> {
+    /// Returns the contents of the documents that differ from their files.
+    pub fn unsaved_contents(&self, cx: &App) -> HashMap<Arc<Path>, Contents> {
         let tabs = self.tabs().map(|tab| tab.read(cx));
         tabs.filter(|tab| !tab.is_draft() && tab.is_unsaved(cx))
             .map(|tab| {
-                let text = tab.editor().read(cx).document().text().to_owned();
-                (Arc::from(tab.path()), text)
+                let contents = tab.editor().read(cx).document().contents();
+                (Arc::from(tab.path()), contents)
             })
             .collect()
     }
@@ -465,7 +466,7 @@ impl Workspace {
 mod tests {
     use std::fs;
 
-    use stet_core::document::{Contents, Replacement};
+    use stet_core::document::Replacement;
 
     use super::*;
 

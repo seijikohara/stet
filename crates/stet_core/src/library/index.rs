@@ -15,7 +15,12 @@ use super::{
     page::file_stem,
     scan::{self, Found, Listing},
 };
-use crate::{Control, Error, document::Contents, markdown::Markdown, parallel};
+use crate::{
+    Control, Error,
+    document::{Contents, Encoding},
+    markdown::Markdown,
+    parallel,
+};
 
 const MARKDOWN_EXTENSIONS: [&str; 3] = ["md", "markdown", "mdx"];
 
@@ -62,6 +67,8 @@ pub struct File {
     /// The text of a Markdown file. A symbolic link and a file in
     /// [`Index::problems`] have no page.
     pub page: Option<Arc<Page>>,
+    /// The encoding of the page.
+    pub encoding: Encoding,
     stamp: Stamp,
 }
 
@@ -75,7 +82,7 @@ struct Stamp {
 impl PartialEq for File {
     /// A file that an application wrote again without a change is equal.
     fn eq(&self, other: &Self) -> bool {
-        self.path == other.path && self.page == other.page
+        self.path == other.path && self.page == other.page && self.encoding == other.encoding
     }
 }
 
@@ -298,6 +305,7 @@ impl Index {
             path: found.path.as_path().into(),
             kind,
             page: None,
+            encoding: Encoding::default(),
             stamp: Stamp::default(),
         };
         if kind != FileKind::Markdown || found.is_link {
@@ -312,16 +320,18 @@ impl Index {
         let old = self
             .file(&found.path)
             .filter(|old| old.path == file.path)
-            .and_then(|old| Some((old.stamp, old.page.as_ref()?)));
-        if let Some((stamp, page)) = old
-            && stamp == file.stamp
+            .and_then(|old| Some((old, old.page.as_ref()?)));
+        if let Some((old, page)) = old
+            && old.stamp == file.stamp
             && !is_changed
         {
             file.page = Some(Arc::clone(page));
+            file.encoding = old.encoding;
             return (file, None);
         }
         match Contents::read(&found.path) {
             Ok(contents) => {
+                file.encoding = contents.format.encoding;
                 file.page = Some(match old {
                     Some((_, page)) if page.text == contents.text() => Arc::clone(page),
                     _ => {
@@ -431,9 +441,15 @@ impl Index {
 
     /// Returns the files with a page.
     pub(super) fn pages(&self) -> Vec<(&Arc<Path>, &Arc<Page>)> {
+        let files = self.files_with_pages().into_iter();
+        files.map(|(file, page)| (&file.path, page)).collect()
+    }
+
+    /// Returns the files with a page, for a function that needs their encoding.
+    pub(super) fn files_with_pages(&self) -> Vec<(&File, &Arc<Page>)> {
         let files = self.files.iter();
         files
-            .filter_map(|file| Some((&file.path, file.page.as_ref()?)))
+            .filter_map(|file| Some((file, file.page.as_ref()?)))
             .collect()
     }
 

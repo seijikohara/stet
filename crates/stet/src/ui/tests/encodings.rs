@@ -107,6 +107,35 @@ fn the_signs_of_an_input_method_do_not_stop_the_save(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_search_finds_the_signs_of_an_input_method(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    let text = "9〜17、18～20です。\n";
+    let expected = "9～18、18～20です。\n";
+    for (name, bytes, found) in [
+        (
+            "a.md",
+            encoded("9～17、18～20です。\n", Encoding::ShiftJis),
+            2,
+        ),
+        ("b.md", text.as_bytes().to_vec(), 1),
+    ] {
+        scene.open_bytes(name, &bytes);
+        scene.press("alt-cmd-f");
+        scene.input("〜");
+        let results = scene.tab(|tab, _| tab.search().0.len());
+        assert_eq!(results, found, "{name}");
+        scene.press("escape");
+    }
+    scene.press("cmd-r shift-cmd-f");
+    scene.input("9〜17");
+    scene.click("replace-in-folder");
+    scene.input("9〜18");
+    scene.click("replace");
+    assert_eq!(scene.bytes("a.md"), encoded(expected, Encoding::ShiftJis));
+    assert_eq!(scene.read("b.md"), "9〜18、18～20です。\n");
+}
+
+#[gpui_kit::test]
 fn the_command_converts_a_document(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("z.md", "")]);
     scene.change(|values| values.saves_automatically = false);

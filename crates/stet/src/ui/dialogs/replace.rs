@@ -99,7 +99,7 @@ impl ReplaceForm {
         let Some(index) = workspace.index().cloned() else {
             return;
         };
-        let unsaved = workspace.unsaved_texts(cx);
+        let unsaved = workspace.unsaved_contents(cx);
         let (query, control) = (self.query.clone(), self.control.clone());
         let template = self.input.read(cx).value();
         self.task = cx.spawn(async move |this, cx| {

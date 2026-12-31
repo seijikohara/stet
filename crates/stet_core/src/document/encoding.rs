@@ -88,15 +88,20 @@ impl Encoding {
         }
     }
 
+    /// Returns whether the encoding has only the characters of JIS.
+    pub(crate) fn is_japanese(self) -> bool {
+        JAPANESE.contains(&self)
+    }
+
     /// Returns the text with the signs that the encoding has for the same characters of
     /// JIS. The new signs have the same length in UTF-16, and at least the same length in
     /// UTF-8.
-    pub(super) fn adapt(self, text: &str) -> Cow<'_, str> {
+    pub(crate) fn adapt(self, text: &str) -> Cow<'_, str> {
         let other = |sign: char| {
             let mut signs = SAME_SIGNS.iter();
             signs.find_map(|(from, to)| (*from == sign).then_some(*to))
         };
-        if JAPANESE.contains(&self) && text.contains(|sign| other(sign).is_some()) {
+        if self.is_japanese() && text.contains(|sign| other(sign).is_some()) {
             text.chars()
                 .map(|sign| other(sign).unwrap_or(sign))
                 .collect()
@@ -188,7 +193,7 @@ pub(super) fn decode(bytes: Vec<u8>, known: Option<Encoding>) -> Result<Decoded,
 
 /// Finds the encoding of a file without a mark that is valid in UTF-8.
 fn utf_8(text: String, known: Option<Encoding>) -> Result<Decoded, Error> {
-    let japanese = known.filter(|known| JAPANESE.contains(known));
+    let japanese = known.filter(|known| known.is_japanese());
     if text.is_ascii() {
         // The bytes of these characters are the same in all three encodings.
         let encoding = japanese.unwrap_or_default();

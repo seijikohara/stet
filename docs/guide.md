@@ -429,6 +429,7 @@ Stet finds the encoding of a file, and it keeps the encoding when it saves. The 
 - **One or two characters:** Stet opens some short texts as UTF-8 without a question, because the bytes are letters of European languages. In EUC-JP, `他` has the bytes of `¾`. In Shift_JIS, `ﾅｼ` has the bytes of `ż`.
 - **Rare letters in UTF-8:** Stet can ask the same question about a file in UTF-8, such as a short text with `ș`. Click **Open as UTF-8**. To include the file in the folder search, save the file with a byte order mark in another editor.
 - **Similar signs:** Shift_JIS and EUC-JP have only one form of some signs. In a document with one of the two encodings, Stet replaces `〜`, `—`, `‖`, `−`, `¢`, `£`, and `¬` with `～`, `―`, `∥`, `－`, `￠`, `￡`, and `￢` when you type, paste, or replace text.
+- **Search for similar signs:** Each search uses the form of the document. A search for `〜` finds `～` in a document in Shift_JIS or EUC-JP, but not in a document in UTF-8.
 - **Links with similar signs:** A link to a file with one of the signs in its name needs UTF-8. Stet does not rename a file if a link in Shift_JIS or EUC-JP cannot contain the new name.
 - **Missing character:** Shift_JIS and EUC-JP do not have all characters, such as emoji. Stet then does not save the document, and a message names the first missing character. Click **Convert to UTF-8**, or remove the character.
 - **Conversion:** To convert a document at any time, select **File** > **Convert to UTF-8**. The line breaks stay the same. You cannot undo the conversion.
