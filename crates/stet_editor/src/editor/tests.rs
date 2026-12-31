@@ -138,7 +138,8 @@ fn the_window_follows_the_insertion_point(cx: &mut TestAppContext) {
 fn the_marks_do_not_move_the_lines(cx: &mut TestAppContext) {
     let text = "# Title\n\nSome *text*.\n\n> A quote\n\n- [ ] Item\n  1. Two\n\n\
                 ```rust\nlet a = 1;\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n---\n\n\
-                Title\n===\n\n> [!NOTE]\n> Text\n\n[a]: https://a.example\n\n<b>\n";
+                Title\n===\n\n> [!NOTE]\n> Text\n\n> [!info]- A *title*\n> Text\n\n\
+                > [!info]\n\n[a]: https://a.example\n\n<b>\n";
     let mut fixture = Fixture::new(text, cx);
     let heights = |fixture: &mut Fixture<'_>| {
         fixture.update(|editor, window, cx| {

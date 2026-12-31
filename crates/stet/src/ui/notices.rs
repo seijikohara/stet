@@ -55,6 +55,48 @@ pub fn show_error(
     );
 }
 
+/// Reports the files that a command changed, and offers to restore them. The message stays
+/// until the user closes it if the app skipped a file, or if it can restore the files.
+pub fn report_changes(
+    title: impl Into<SharedString>,
+    explanation: Option<SharedString>,
+    can_undo: bool,
+    window: &mut Window,
+    cx: &mut App,
+    undo: impl Fn(&mut Window, &mut App) + Clone + 'static,
+) {
+    let kind = if explanation.is_some() {
+        NotificationType::Warning
+    } else {
+        NotificationType::Success
+    };
+    let notice = Notification::new()
+        .id::<Notice>()
+        .with_type(kind)
+        .autohide(explanation.is_none() && !can_undo)
+        .title(title);
+    let notice = match explanation {
+        Some(explanation) => notice.message(explanation),
+        None => notice,
+    };
+    let notice = if can_undo {
+        notice.action(move |_, _, cx| {
+            let undo = undo.clone();
+            Button::new("undo-changes")
+                .outline()
+                .small()
+                .label("Undo")
+                .on_click(cx.listener(move |notice, _, window, cx| {
+                    notice.dismiss(window, cx);
+                    undo(window, cx);
+                }))
+        })
+    } else {
+        notice
+    };
+    window.push_notification(notice, cx);
+}
+
 /// Explains why the app did not open the documents of the last session, and offers to open
 /// them.
 pub fn offer_documents(

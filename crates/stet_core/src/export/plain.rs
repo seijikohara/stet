@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{callout_title, checkbox, is_comment};
+use super::{checkbox, is_comment};
 use crate::{
     markdown::{Block, BlockKind, Container, Markdown, Style},
     visible::{self, Piece},
@@ -65,7 +65,8 @@ fn block_text(block: &Block, part: &Range<usize>) -> Option<String> {
                 .trim_end()
                 .to_owned()
         }
-        BlockKind::CalloutTitle(callout) => callout_title(*callout).to_owned(),
+        BlockKind::CalloutTitle(title) if title.text.is_empty() => title.name.clone(),
+        BlockKind::CalloutTitle(title) => visible_text(block, &title.text, part)?,
         BlockKind::Html | BlockKind::Rule | BlockKind::Definition(_) | BlockKind::FrontMatter => {
             return None;
         }

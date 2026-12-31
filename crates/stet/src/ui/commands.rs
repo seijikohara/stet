@@ -12,11 +12,12 @@ use super::{
 };
 use crate::{
     actions::{
-        About, ApplyFinding, CloseTab, CopyHtml, CopyPlainText, ExportHtml, Find, FindAndReplace,
-        GoToFile, GoToHeading, KeepFinding, LargerText, NewDocument, NextFinding, OpenFile,
-        OpenFolder, PreviousFinding, Refresh, Rename, ResetTextSize, Save, SaveAs, ShowFiles,
-        ShowFindings, ShowInFinder, ShowLinks, ShowOutline, ShowProblems, ShowSearch, ShowSettings,
-        SmallerText, SwitchFolder, ToggleFocusMode, TogglePanel, ToggleReview, ToggleSidebar,
+        About, ApplyFinding, CloseTab, ConvertToUtf8, CopyHtml, CopyPlainText, ExportHtml,
+        ExportPdf, Find, FindAndReplace, GoToFile, GoToHeading, KeepFinding, LargerText,
+        NewDocument, NextFinding, OpenFile, OpenFolder, PreviousFinding, Print, Refresh, Rename,
+        ResetTextSize, Save, SaveAs, ShowFiles, ShowFindings, ShowInFinder, ShowLinks, ShowOutline,
+        ShowProblems, ShowSearch, ShowSettings, SmallerText, SwitchFolder, ToggleFocusMode,
+        TogglePanel, ToggleReview, ToggleSidebar, UndoFileChanges,
     },
     assets::IconName,
     format,
@@ -150,7 +151,10 @@ fn commands(has_document: bool) -> Vec<Entry> {
             Entry::action(FILE, Icon::Save, "Save as…", SaveAs),
             Entry::action(FILE, Icon::Pencil, "Rename…", Rename),
             Entry::action(FILE, Icon::Folder, "Show in Finder", ShowInFinder),
+            Entry::action(FILE, Icon::FileText, "Convert to UTF-8", ConvertToUtf8),
             Entry::action(FILE, Icon::Code, "Export as HTML…", ExportHtml),
+            Entry::action(FILE, Icon::FileText, "Export as PDF…", ExportPdf),
+            Entry::action(FILE, Icon::File, "Print…", Print),
             Entry::action(FILE, Icon::Copy, "Copy as HTML", CopyHtml),
             Entry::action(FILE, Icon::Copy, "Copy as plain text", CopyPlainText),
             Entry::action(FILE, Icon::X, "Close document", CloseTab),
@@ -179,6 +183,8 @@ fn commands(has_document: bool) -> Vec<Entry> {
                 "Insert column after",
                 Command::Column(Side::After),
             ),
+            format(Icon::Table, "Delete row", Command::DeleteRow),
+            format(Icon::Table, "Delete column", Command::DeleteColumn),
             format(Icon::Table, "Align table columns", Command::AlignTable),
             Entry::action(VIEW, Icon::Heading, "Go to heading…", GoToHeading),
             Entry::action(VIEW, Icon::Search, "Find in this document", Find),
@@ -191,6 +197,7 @@ fn commands(has_document: bool) -> Vec<Entry> {
         ]);
     }
     entries.extend([
+        Entry::action(FILE, Icon::Undo2, "Undo changes of files", UndoFileChanges),
         Entry::action(VIEW, Icon::FileText, "Files", ShowFiles),
         Entry::action(VIEW, Icon::FolderSearch, "Search in folder", ShowSearch),
         Entry::action(VIEW, Icon::CircleAlert, "Problems", ShowProblems),

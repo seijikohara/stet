@@ -13,11 +13,14 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+chardetng.workspace = true
+encoding_rs.workspace = true
 ignore.workspace = true
 imara-diff.workspace = true
 memchr.workspace = true
 pulldown-cmark.workspace = true
 regex.workspace = true
+sha2.workspace = true
 strsim.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

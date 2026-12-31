@@ -1,12 +1,17 @@
 //! The operations of the user in the complete window.
 
 mod conflicts;
+mod encodings;
+mod export;
 mod files;
 mod links;
+mod lists;
 mod quit;
 mod replace;
+mod replace_in_folder;
 mod restore;
 mod saving;
+mod spelling;
 
 use std::{
     fs,
@@ -208,7 +213,7 @@ fn without_the_automatic_save_only_the_command_writes(cx: &mut TestAppContext) {
     assert_eq!(scene.read("a.md"), "One\r\ntwo\r\n");
     scene.press("cmd-s");
     assert_eq!(scene.read("a.md"), "Not One\r\ntwo\r\n");
-    let format = scene.tab(|tab, _| tab.format());
+    let format = scene.tab(|tab, cx| tab.format(cx));
     assert_eq!(format.line_ending, LineEnding::CrLf);
 }
 
@@ -316,6 +321,24 @@ fn the_menus_and_the_palette_change_the_text(cx: &mut TestAppContext) {
     assert_eq!(scene.text(), "One line.\n");
     scene.dispatch(Run(Command::Heading(Some(2))));
     assert_eq!(scene.text(), "## One line.\n");
+}
+
+#[gpui_kit::test]
+fn one_undo_restores_the_deleted_rows(cx: &mut TestAppContext) {
+    const TABLE: &str = "| a | b |\n|---|---|\n| c | d |\n| e | f |\n| g | h |\n";
+    let mut scene = Scene::new(cx, &[("a.md", TABLE)]);
+    scene.open("a.md", "c |");
+    scene.press("shift-down ctrl-cmd-backspace");
+    assert_eq!(scene.text(), "| a | b |\n|---|---|\n| g | h |\n");
+    assert_eq!(scene.read("a.md"), scene.text());
+    scene.dispatch(input::Undo);
+    assert_eq!(scene.text(), TABLE);
+    // The column of the insertion point disappears, and the other selected one stays.
+    scene.open("a.md", "c |");
+    scene.press("shift-alt-right shift-alt-right ctrl-shift-cmd-backspace");
+    assert_eq!(scene.text(), "| a |\n|---|\n| c |\n| e |\n| g |\n");
+    scene.dispatch(input::Undo);
+    assert_eq!(scene.text(), TABLE);
 }
 
 #[gpui_kit::test]

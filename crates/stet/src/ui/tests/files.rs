@@ -1,6 +1,21 @@
 //! The commands that move a file. The file always has the latest text.
 
-use super::*;
+use std::process::Command as Process;
+
+use stet_core::document::Encoding;
+
+use super::{encodings::encoded, *};
+
+/// Changes the permissions with `chmod`. The mode `+a` prevents the replacement of a file,
+/// although its content is writable. No check before the write finds the problem.
+pub(super) fn change_mode(mode: &str, path: &Path) {
+    let mut chmod = Process::new("/bin/chmod");
+    chmod.arg(mode);
+    if mode == "+a" {
+        chmod.arg("everyone deny delete");
+    }
+    assert!(chmod.arg(path).status().unwrap().success());
+}
 
 impl Scene<'_> {
     /// Keeps the files of the Trash next to the documents.
@@ -30,7 +45,7 @@ impl Scene<'_> {
         self.press("enter");
     }
 
-    fn has_message(&mut self) -> bool {
+    pub(super) fn has_message(&mut self) -> bool {
         self.act(|window, cx| !window.notifications(cx).is_empty())
     }
 }
@@ -82,7 +97,146 @@ fn a_rename_saves_the_open_documents_first(cx: &mut TestAppContext) {
     assert_eq!(scene.read("c.md"), "Not Two.\n");
     assert_eq!(scene.names(), ["a.md", "c.md"]);
     assert!(!scene.tab(Tab::is_modified));
-    assert!(!scene.has_message());
+}
+
+#[gpui_kit::test]
+fn one_step_restores_the_name_and_the_links(cx: &mut TestAppContext) {
+    let files = [
+        ("a.md", "See [b](b.md).\n"),
+        ("b.md", "Two.\n"),
+        ("d.md", "<a href=\"b.md\">b</a>\n"),
+    ];
+    let mut scene = Scene::new(cx, &files);
+    scene.open("a.md", "See");
+    scene.open("b.md", "Two");
+    scene.rename_to("c");
+    assert_eq!(scene.read("a.md"), "See [b](c.md).\n");
+    assert_eq!(scene.read("d.md"), "<a href=\"c.md\">b</a>\n");
+    scene.click("undo-changes");
+    for (name, text) in files {
+        assert_eq!(scene.read(name), text);
+    }
+    assert!(!scene.path("c.md").exists());
+    assert_eq!(scene.names(), ["a.md", "b.md"]);
+    // The second undo has nothing to restore.
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.names(), ["a.md", "b.md"]);
+}
+
+#[gpui_kit::test]
+fn the_user_knows_the_documents_that_keep_their_links(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("a.md", "[b](b.md)\n"), ("b.md", "Two.\n")]);
+    let bytes = encoded("店名: [b](b.md)\n", Encoding::EucJp);
+    fs::write(scene.path("shop.md"), &bytes).unwrap();
+    scene.press("cmd-r");
+    scene.open("b.md", "Two");
+    let reports = scene.reports();
+    scene.dispatch(actions::Rename);
+    scene.press("cmd-a");
+    scene.input("c");
+    let notice = scene.act(|window, _| window.find("uncertain").label().map(str::to_owned));
+    let reason = "1 document. shop.md can have several encodings. Open the file, and choose its \
+                  encoding.";
+    assert_eq!(notice.unwrap(), format!("Stet does not change {reason}"));
+    scene.press("enter");
+    assert_eq!(scene.read("a.md"), "[b](c.md)\n");
+    assert_eq!(fs::read(scene.path("shop.md")).unwrap(), bytes);
+    // The undo makes the link of the document valid again.
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(
+        reports.take(),
+        [
+            format!("Renamed b.md to c.md. Stet did not change {reason}"),
+            "Restored the name b.md. ".to_owned()
+        ]
+    );
+}
+
+const LINKS: [(&str, &str); 4] = [
+    ("a.md", "One.\n"),
+    ("b.md", "[a](a.md)\n"),
+    ("c.md", "[a](a.md)\n"),
+    ("d.md", "[a](a.md)\n"),
+];
+
+#[gpui_kit::test]
+fn the_user_repeats_an_undo_after_a_failed_write(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &LINKS);
+    scene.open("a.md", "One");
+    scene.rename_to("z");
+    assert_eq!(scene.read("d.md"), "[a](z.md)\n");
+    change_mode("+a", &scene.path("c.md"));
+    for _ in 0..2 {
+        // The undo restores the files before the problem.
+        scene.dispatch(actions::UndoFileChanges);
+        assert!(scene.has_message());
+        assert_eq!(scene.names(), ["a.md"]);
+        assert_eq!(scene.read("b.md"), "[a](a.md)\n");
+        assert_eq!(scene.read("c.md"), "[a](z.md)\n");
+    }
+    change_mode("-RN", &scene.path(""));
+    scene.dispatch(actions::UndoFileChanges);
+    for (name, text) in LINKS {
+        assert_eq!(scene.read(name), text, "{name}");
+    }
+    assert!(!scene.path("z.md").exists());
+}
+
+#[gpui_kit::test]
+fn the_user_can_undo_a_rename_that_stopped(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &LINKS);
+    scene.open("a.md", "One");
+    change_mode("+a", &scene.path("c.md"));
+    scene.rename_to("z");
+    assert_eq!(scene.names(), ["z.md"]);
+    assert_eq!(scene.read("b.md"), "[a](z.md)\n");
+    assert_eq!(scene.read("d.md"), "[a](a.md)\n");
+    scene.dispatch(actions::UndoFileChanges);
+    for (name, text) in LINKS {
+        assert_eq!(scene.read(name), text, "{name}");
+    }
+    change_mode("-RN", &scene.path(""));
+}
+
+#[gpui_kit::test]
+fn a_read_only_document_stops_a_rename_and_its_undo(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &LINKS);
+    scene.open("a.md", "One");
+    let path = scene.path("c.md");
+    change_mode("444", &path);
+    scene.rename_to("z");
+    assert!(scene.has_message());
+    assert_eq!(scene.names(), ["a.md"]);
+    assert_eq!(scene.read("b.md"), "[a](a.md)\n");
+    change_mode("644", &path);
+    scene.rename_to("z");
+    change_mode("444", &path);
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.names(), ["z.md"]);
+    assert_eq!(scene.read("b.md"), "[a](z.md)\n");
+    change_mode("644", &path);
+    scene.dispatch(actions::UndoFileChanges);
+    for (name, text) in LINKS {
+        assert_eq!(scene.read(name), text, "{name}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_later_change_stops_the_undo_of_a_rename(cx: &mut TestAppContext) {
+    let files = [("a.md", "See [b](b.md).\n"), ("b.md", "Two.\n")];
+    let mut scene = Scene::new(cx, &files);
+    scene.open("b.md", "Two");
+    scene.rename_to("c");
+    write(&scene.path("a.md"), "See [b](c.md) and more.\n");
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.read("a.md"), "See [b](c.md) and more.\n");
+    assert_eq!(scene.names(), ["c.md"]);
+    assert!(scene.path("c.md").exists());
+    // The user can remove the change, and try again.
+    write(&scene.path("a.md"), "See [b](c.md).\n");
+    scene.dispatch(actions::UndoFileChanges);
+    assert_eq!(scene.read("a.md"), files[0].1);
+    assert_eq!(scene.names(), ["b.md"]);
 }
 
 #[gpui_kit::test]
@@ -233,11 +387,12 @@ fn a_text_goes_to_a_file_that_another_application_restores(cx: &mut TestAppConte
     assert!(!scene.tab(Tab::is_modified));
 }
 
-#[gpui_kit::test]
+/// Another order of the background work gives the same result.
+#[gpui_kit::test(iterations = 10)]
 fn the_app_reads_a_file_again_after_a_problem(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("a.md", "One.\n")]);
     scene.open("a.md", "One");
-    let damaged = [0xFF, 0xFE];
+    let damaged = [0xE9];
     fs::write(scene.path("a.md"), damaged).unwrap();
     scene.press("cmd-r");
     let is_unreadable =

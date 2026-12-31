@@ -134,6 +134,24 @@ fn the_keys_change_the_lines(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_keys_delete_a_row_and_a_column(cx: &mut TestAppContext) {
+    let cases = [
+        (
+            "| a | b |\n|---|---|\n| 1¦ | 2 |\n",
+            "ctrl-cmd-backspace",
+            "| ¦a | b |\n|---|---|\n",
+        ),
+        (
+            "| a | b |\n|---|---|\n| 1¦ | 2 |\n",
+            "ctrl-shift-cmd-backspace",
+            "| b |\n|---|\n| ¦2 |\n",
+        ),
+        ("| a¦ |\n|---|\n", "ctrl-cmd-backspace", "| a¦ |\n|---|\n"),
+    ];
+    check(&cases, cx);
+}
+
+#[gpui_kit::test]
 fn the_keys_add_and_remove_formats(cx: &mut TestAppContext) {
     let cases = [
         ("One ¦two¦", "cmd-b", "One **¦two¦**"),

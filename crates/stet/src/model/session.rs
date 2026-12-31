@@ -8,13 +8,16 @@ use std::{
 use gpui_kit::App;
 use stet_core::{
     Error,
-    document::{Contents, TEMPORARY_PREFIX},
+    document::{Contents, KnownEncoding, TEMPORARY_PREFIX},
 };
 
 use crate::{
     environment::Environment,
     settings::{SavedTab, Settings},
 };
+
+/// The result of reading a document.
+type ReadFile = Result<(Contents, KnownEncoding), Error>;
 
 /// The folder and the documents that open at the start.
 #[derive(Clone, Debug)]
@@ -52,10 +55,10 @@ impl Session {
     /// The last session can end before it saves the list.
     ///
     /// The result has no file that is gone.
-    pub fn read(mut self) -> Vec<(SavedTab, Result<Contents, Error>)> {
+    pub fn read(mut self) -> Vec<(SavedTab, ReadFile)> {
         self.tabs.extend(self.other_drafts());
         let documents = self.tabs.into_iter().map(|tab| {
-            let contents = Contents::read(&tab.path);
+            let contents = read(&tab);
             (tab, contents)
         });
         documents
@@ -87,9 +90,20 @@ impl Session {
             path,
             is_draft: true,
             position: 0,
+            known: KnownEncoding::default(),
         };
         paths.into_iter().map(draft).collect()
     }
+}
+
+fn read(tab: &SavedTab) -> ReadFile {
+    if !tab.is_draft {
+        return Contents::read_known(&tab.path, Some(&tab.known));
+    }
+    // Only Stet writes a draft. The app can end between a save and the change of the list.
+    let contents = Contents::read_as(&tab.path, Some(tab.known.encoding))?;
+    let known = contents.known_encoding(&tab.path)?;
+    Ok((contents, known))
 }
 
 /// A file that exists while the app opens the documents of the last session.

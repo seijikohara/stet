@@ -28,10 +28,7 @@ mod plain;
 use std::{ops::Range, path::PathBuf};
 
 pub use self::html::safe_url;
-use crate::{
-    library::Page,
-    markdown::{Callout, Markdown},
-};
+use crate::{library::Page, markdown::Markdown};
 
 /// The options of an HTML document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,6 +39,9 @@ pub struct HtmlOptions {
     /// reader sees its text. HTML can contain scripts, so the user must trust the
     /// document.
     pub allows_html: bool,
+    /// Whether the page prevents scripts and all requests. The reader then sees only the
+    /// images inside the page. The app prints such a page.
+    pub is_offline: bool,
 }
 
 /// The place of the images of an HTML document.
@@ -92,16 +92,6 @@ pub fn html_fragment(markdown: &Markdown, selection: &Range<usize>) -> String {
 /// character between them.
 pub fn plain_text(markdown: &Markdown, selection: &Range<usize>) -> String {
     plain::text(markdown, selection)
-}
-
-const fn callout_title(callout: Callout) -> &'static str {
-    match callout {
-        Callout::Note => "Note",
-        Callout::Tip => "Tip",
-        Callout::Important => "Important",
-        Callout::Warning => "Warning",
-        Callout::Caution => "Caution",
-    }
 }
 
 const fn checkbox(is_done: bool) -> &'static str {

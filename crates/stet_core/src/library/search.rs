@@ -14,7 +14,7 @@ use regex::{Captures, Regex, RegexBuilder};
 use super::{Excerpt, Index, excerpt};
 use crate::{
     Control, Error,
-    document::{Edit, Replacement, Selection},
+    document::{Edit, Encoding, Replacement, Selection},
     parallel,
     script::is_word_boundary,
 };
@@ -43,6 +43,14 @@ pub struct Pattern {
     is_regex: bool,
 }
 
+/// The query for the documents of a folder, which can have several encodings.
+#[derive(Debug)]
+pub(super) struct Patterns {
+    unicode: Pattern,
+    /// Shift_JIS and EUC-JP have the same signs.
+    japanese: Pattern,
+}
+
 /// The matches in a folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchResults {
@@ -61,8 +69,43 @@ pub struct FileMatches {
     pub excerpts: Vec<Excerpt>,
 }
 
+impl Patterns {
+    /// Prepares a query. The errors are the same as for [`Pattern::new`].
+    pub(super) fn new(query: &SearchQuery) -> Result<Self, Error> {
+        Ok(Self {
+            unicode: Pattern::new(query)?,
+            japanese: Pattern::for_encoding(query, Encoding::ShiftJis)?,
+        })
+    }
+
+    /// Returns the pattern for a document with this encoding.
+    pub(super) fn get(&self, encoding: Encoding) -> &Pattern {
+        if encoding.is_japanese() {
+            &self.japanese
+        } else {
+            &self.unicode
+        }
+    }
+}
+
 impl Pattern {
-    /// Prepares a query.
+    /// Prepares a query for a document with this encoding. Shift_JIS and EUC-JP do not
+    /// have some signs of the keyboard, such as `〜`. The query then has the signs that the
+    /// document has for them.
+    ///
+    /// # Errors
+    ///
+    /// The errors are the same as for [`Pattern::new`].
+    pub fn for_encoding(query: &SearchQuery, encoding: Encoding) -> Result<Self, Error> {
+        let adapted = SearchQuery {
+            text: encoding.adapt(&query.text).into_owned(),
+            ..query.clone()
+        };
+        // In an expression such as `[£-§]`, the other sign can be after the end of the range.
+        Self::new(&adapted).or_else(|_| Self::new(query))
+    }
+
+    /// Prepares a query for a document in Unicode.
     ///
     /// # Errors
     ///
@@ -210,22 +253,23 @@ impl Index {
         limit: usize,
         control: &Control,
     ) -> Result<SearchResults, Error> {
-        let pattern = Pattern::new(query)?;
+        let patterns = Patterns::new(query)?;
         let count = AtomicUsize::new(0);
         // The threads take the pages in their order, so only the last pages stay
         // without a search.
-        let found = parallel::map(&self.pages(), control, |(path, page)| {
+        let found = parallel::map(&self.files_with_pages(), control, |(file, page)| {
             if count.load(Ordering::Relaxed) > limit {
                 return None;
             }
             // One more match shows that the results are not complete.
-            let ranges = pattern
+            let ranges = patterns
+                .get(file.encoding)
                 .matches(&page.text)
                 .take(limit + 1)
                 .take_while(|_| !control.is_canceled())
                 .collect::<Vec<_>>();
             count.fetch_add(ranges.len(), Ordering::Relaxed);
-            Some((*path, *page, ranges))
+            Some((&file.path, *page, ranges))
         })?;
 
         let mut remaining = limit;
@@ -294,6 +338,27 @@ mod tests {
             ..query("a.b")
         };
         assert_eq!(found(&regex, text), ["a.b", "axb"]);
+    }
+
+    #[test]
+    fn an_expression_stays_valid_in_each_encoding() {
+        let regex = |text| SearchQuery {
+            is_regex: true,
+            ..query(text)
+        };
+        let found = |text, encoding| {
+            let pattern = Pattern::for_encoding(&regex(text), encoding).unwrap();
+            let text = "1￡ 2§";
+            let matches = pattern.matches(text).map(|range| &text[range]);
+            matches.collect::<Vec<_>>()
+        };
+        for encoding in [Encoding::ShiftJis, Encoding::EucJp] {
+            assert_eq!(found(r"\d£", encoding), ["1￡"]);
+            assert_eq!(found(r"\d[£-§]", encoding), ["2§"]);
+        }
+        assert!(found(r"\d£", Encoding::Utf8).is_empty());
+        let error = Pattern::for_encoding(&regex("(£"), Encoding::ShiftJis);
+        assert!(matches!(error, Err(Error::InvalidPattern(_))));
     }
 
     #[test]
@@ -386,10 +451,10 @@ mod tests {
             let matches: Vec<_> = pattern.matches(document.text()).collect();
             let edit = pattern.replace(document.text(), &matches, "task", document.selection());
             document.apply(&edit);
-            let bytes = document.contents().to_bytes();
+            let bytes = document.contents().to_bytes().unwrap();
             assert_eq!(bytes, text.replace("job", "task").as_bytes());
             document.undo();
-            assert_eq!(document.contents().to_bytes(), text.as_bytes());
+            assert_eq!(document.contents().to_bytes().unwrap(), text.as_bytes());
             assert!(!document.can_undo());
         }
     }

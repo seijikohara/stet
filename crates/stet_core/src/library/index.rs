@@ -15,7 +15,12 @@ use super::{
     page::file_stem,
     scan::{self, Found, Listing},
 };
-use crate::{Control, Error, document::Contents, markdown::Markdown, parallel};
+use crate::{
+    Control, Error,
+    document::{Contents, Encoding, Fingerprint, Hint, KnownEncoding, read_bytes},
+    markdown::Markdown,
+    parallel,
+};
 
 const MARKDOWN_EXTENSIONS: [&str; 3] = ["md", "markdown", "mdx"];
 
@@ -62,6 +67,11 @@ pub struct File {
     /// The text of a Markdown file. A symbolic link and a file in
     /// [`Index::problems`] have no page.
     pub page: Option<Arc<Page>>,
+    /// The encoding of the page.
+    pub encoding: Encoding,
+    /// The encoding for the bytes of the page if an entry of [`Encodings`] decided it. The
+    /// value is `None` when the bytes decide the same encoding on their own.
+    pub(super) known: Option<KnownEncoding>,
     stamp: Stamp,
 }
 
@@ -75,7 +85,10 @@ struct Stamp {
 impl PartialEq for File {
     /// A file that an application wrote again without a change is equal.
     fn eq(&self, other: &Self) -> bool {
-        self.path == other.path && self.page == other.page
+        self.path == other.path
+            && self.page == other.page
+            && self.encoding == other.encoding
+            && self.known == other.known
     }
 }
 
@@ -95,6 +108,16 @@ pub struct Problem {
     pub path: Arc<Path>,
     /// The explanation for the user.
     pub message: String,
+    /// The possible encodings of the file if its bytes do not decide between them. The more
+    /// likely one is first. The list is empty for each other problem.
+    pub encodings: Vec<Encoding>,
+}
+
+impl Problem {
+    /// Returns whether the bytes of the file do not decide its encoding.
+    pub const fn is_uncertain(&self) -> bool {
+        !self.encodings.is_empty()
+    }
 }
 
 /// A link to a page from another page.
@@ -116,6 +139,11 @@ pub struct TagCount {
     /// The number of files with the tag.
     pub files: usize,
 }
+
+/// The encodings that the application knows for some files. The bytes of a file do not
+/// always decide its encoding. After another application changed the file, a Japanese entry
+/// stays only for a file without Japanese text, or it makes a short text uncertain.
+pub type Encodings = HashMap<PathBuf, KnownEncoding>;
 
 /// The files of a folder at one time.
 ///
@@ -183,7 +211,11 @@ impl PartialEq for Index {
 }
 
 impl Index {
-    pub(super) fn read(path: &Path, control: &Control) -> Result<Self, Error> {
+    pub(super) fn read(
+        path: &Path,
+        encodings: &Encodings,
+        control: &Control,
+    ) -> Result<Self, Error> {
         let path = path
             .canonicalize()
             .map_err(|source| scan::read_error(path, source))?;
@@ -205,11 +237,17 @@ impl Index {
             problems: Vec::new(),
             names: Arc::default(),
         };
-        index.updated(std::slice::from_ref(&path), control)
+        index.updated(std::slice::from_ref(&path), encodings, control)
     }
 
-    /// Returns the index after changes of the files.
-    pub(super) fn updated(&self, changed: &[PathBuf], control: &Control) -> Result<Self, Error> {
+    /// Returns the index after changes of the files. An entry of `encodings` has an effect
+    /// on the text of a file when the function reads the file again.
+    pub(super) fn updated(
+        &self,
+        changed: &[PathBuf],
+        encodings: &Encodings,
+        control: &Control,
+    ) -> Result<Self, Error> {
         let mut changed = changed
             .iter()
             .filter_map(|path| self.affected(path))
@@ -238,7 +276,7 @@ impl Index {
         let read = parallel::map(&found, control, |found| {
             // The time of the file can have too little precision for two fast changes.
             let is_exact = changed.contains(&found.path);
-            self.read_file(found, is_exact)
+            self.read_file(found, encodings.get(&found.path), is_exact)
         })?;
 
         let mut files = self.files.clone();
@@ -292,12 +330,19 @@ impl Index {
         files.collect()
     }
 
-    fn read_file(&self, found: &Found, is_changed: bool) -> (File, Option<Problem>) {
+    fn read_file(
+        &self,
+        found: &Found,
+        known: Option<&KnownEncoding>,
+        is_changed: bool,
+    ) -> (File, Option<Problem>) {
         let kind = FileKind::of(&found.path);
         let mut file = File {
             path: found.path.as_path().into(),
             kind,
             page: None,
+            encoding: Encoding::default(),
+            known: None,
             stamp: Stamp::default(),
         };
         if kind != FileKind::Markdown || found.is_link {
@@ -312,16 +357,20 @@ impl Index {
         let old = self
             .file(&found.path)
             .filter(|old| old.path == file.path)
-            .and_then(|old| Some((old.stamp, old.page.as_ref()?)));
-        if let Some((stamp, page)) = old
-            && stamp == file.stamp
+            .and_then(|old| Some((old, old.page.as_ref()?)));
+        if let Some((old, page)) = old
+            && old.stamp == file.stamp
             && !is_changed
         {
             file.page = Some(Arc::clone(page));
+            file.encoding = old.encoding;
+            file.known.clone_from(&old.known);
             return (file, None);
         }
-        match Contents::read(&found.path) {
-            Ok(contents) => {
+        match read(&found.path, known) {
+            Ok((contents, known)) => {
+                file.encoding = contents.format.encoding;
+                file.known = known;
                 file.page = Some(match old {
                     Some((_, page)) if page.text == contents.text() => Arc::clone(page),
                     _ => {
@@ -335,6 +384,10 @@ impl Index {
                 let problem = Problem {
                     path: Arc::clone(&file.path),
                     message: error.to_string(),
+                    encodings: match error {
+                        Error::UncertainEncoding(encodings) => encodings,
+                        _ => Vec::new(),
+                    },
                 };
                 (file, Some(problem))
             }
@@ -431,9 +484,15 @@ impl Index {
 
     /// Returns the files with a page.
     pub(super) fn pages(&self) -> Vec<(&Arc<Path>, &Arc<Page>)> {
+        let files = self.files_with_pages().into_iter();
+        files.map(|(file, page)| (&file.path, page)).collect()
+    }
+
+    /// Returns the files with a page, for a function that needs their encoding.
+    pub(super) fn files_with_pages(&self) -> Vec<(&File, &Arc<Page>)> {
         let files = self.files.iter();
         files
-            .filter_map(|file| Some((&file.path, file.page.as_ref()?)))
+            .filter_map(|file| Some((file, file.page.as_ref()?)))
             .collect()
     }
 
@@ -499,6 +558,33 @@ impl Index {
     }
 }
 
+/// Reads a file. The second result is the encoding for the bytes of the file if the function
+/// needed `known` to find it.
+fn read(
+    path: &Path,
+    known: Option<&KnownEncoding>,
+) -> Result<(Contents, Option<KnownEncoding>), Error> {
+    let bytes = read_bytes(path)?;
+    let Some(known) = known else {
+        return Ok((Contents::decode(bytes, Hint::None)?, None));
+    };
+    let alone = Contents::decode(bytes.clone(), Hint::None);
+    let alone = alone.map(|contents| (contents.format.encoding, contents));
+    let fingerprint = match alone {
+        // The fingerprint of a long file needs some time.
+        Ok((encoding, contents)) if encoding == known.encoding => return Ok((contents, None)),
+        _ => Fingerprint::of(&bytes),
+    };
+    let contents = Contents::decode(bytes, known.hint(&fingerprint))?;
+    let encoding = contents.format.encoding;
+    let is_same = alone.is_ok_and(|(alone, _)| alone == encoding);
+    let known = (!is_same).then_some(KnownEncoding {
+        encoding,
+        fingerprint,
+    });
+    Ok((contents, known))
+}
+
 fn tag_key(name: &str) -> String {
     name.nfc().collect::<String>().to_lowercase()
 }
@@ -558,14 +644,18 @@ mod tests {
     #[test]
     fn a_file_with_another_encoding_is_a_problem() {
         let folder = Folder::new(&[("a.md", "")]);
-        fs::write(folder.path("sjis.md"), [0x82, 0xA0]).unwrap();
+        // The files contain `あ` in Shift_JIS, and `é` in Windows-1252.
+        fs::write(folder.path("japanese.md"), [0x82, 0xA0]).unwrap();
+        fs::write(folder.path("latin.md"), [0xE9]).unwrap();
         let library = folder.open();
         let index = library.index();
-        assert!(index.file(&folder.path("sjis.md")).unwrap().page.is_none());
+        let page = |name: &str| index.file(&folder.path(name)).unwrap().page.clone();
+        assert_eq!(page("japanese.md").unwrap().text, "あ");
+        assert!(page("latin.md").is_none());
         assert_eq!(index.problems().len(), 1);
         assert!(index.problems()[0].message.contains("UTF-8"));
-        folder.write("sjis.md", "あ");
-        assert!(folder.update(&library, &["sjis.md"]));
+        folder.write("latin.md", "é");
+        assert!(folder.update(&library, &["latin.md"]));
         assert_eq!(library.index().problems(), []);
     }
 

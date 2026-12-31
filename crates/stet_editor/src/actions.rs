@@ -28,6 +28,10 @@ pub enum Command {
     Row(Side),
     /// Adds a column to the table.
     Column(Side),
+    /// Deletes the row of the table at the insertion point.
+    DeleteRow,
+    /// Deletes the column of the table at the insertion point.
+    DeleteColumn,
     /// Adds white space to the source of the table, so that its bars form straight lines.
     AlignTable,
     /// Reverts the last change.
@@ -149,6 +153,8 @@ pub fn init(cx: &mut App) {
         ("ctrl-cmd-down", Command::Row(Side::After)),
         ("ctrl-cmd-left", Command::Column(Side::Before)),
         ("ctrl-cmd-right", Command::Column(Side::After)),
+        ("ctrl-cmd-backspace", Command::DeleteRow),
+        ("ctrl-shift-cmd-backspace", Command::DeleteColumn),
         ("cmd-z", Command::Undo),
         ("shift-cmd-z", Command::Redo),
     ];

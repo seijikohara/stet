@@ -1,5 +1,7 @@
 //! The open folder and the open documents.
 
+mod changes;
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -12,18 +14,23 @@ use gpui_kit::{
 };
 use stet_core::{
     Control, Error,
-    document::Contents,
+    document::{Contents, Encoding, KnownEncoding},
     export,
-    library::{BrokenLink, Destination, FileKind, Index, Library, Rename, RenameFailure},
+    library::{
+        BrokenLink, Destination, Encodings, FileKind, Index, Library, Rename, RenameFailure,
+        Renamed,
+    },
     markdown::Link,
 };
 use stet_macos::FolderWatcher;
 
+pub use self::changes::explain_uncertain;
+use self::changes::{FileCommand, LastChange, PreparedMove, Waiting, Write};
 use super::{
     after_save,
     kept::Kept,
     session::{RestoreMark, Session},
-    tab::{Location, Pending, Tab, TabEvent},
+    tab::{Location, Pending, SaveState, Tab, TabEvent},
 };
 use crate::{
     environment::Environment,
@@ -40,8 +47,15 @@ const LONGEST_CHANGE_DELAY: Duration = Duration::from_secs(1);
 /// After this time, the window drew the documents of the last session, and the review read
 /// them. A document that ends the app does it in this time.
 const RESTORE_TIME: Duration = Duration::from_secs(5);
+/// The advice after a rename or an undo that stopped before its last file.
+const RESTORE_HELP: &str = "To restore all files, correct the problem, and select Edit > \
+                            Undo Changes of Files";
 /// The number of files that the list of files shows first.
 const RECENT_LIMIT: usize = 20;
+/// The dialog for the encoding shows this number of lines, so that two versions fit in it.
+const PREVIEW_LINES: usize = 3;
+/// The dialog for the encoding shows this number of characters of a line.
+const PREVIEW_WIDTH: usize = 80;
 
 /// A place in a document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,6 +67,14 @@ pub enum Target {
     Range(std::ops::Range<usize>),
     /// The name of a heading after the `#` of a link.
     Anchor(String),
+}
+
+/// The start of a file in one of its possible encodings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    /// The encoding for the bytes that the user sees.
+    pub known: KnownEncoding,
+    pub text: SharedString,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +90,21 @@ pub enum WorkspaceEvent {
     /// The app did not open the documents of the last session, because they ended the last
     /// start.
     RestoreSkipped,
+    /// A command changed files of the folder, or the user took the changes back.
+    FilesChanged {
+        title: SharedString,
+        /// The reasons for the files that the app did not change.
+        explanation: Option<SharedString>,
+        /// Whether the undo takes back the changes of the command.
+        can_undo: bool,
+    },
+    /// The bytes of a file do not decide its encoding, so the user has to select one.
+    EncodingNeeded {
+        path: PathBuf,
+        /// The place that the user wanted to see.
+        target: Target,
+        previews: Vec<Preview>,
+    },
     /// The app cannot do what the user asked for.
     Failed {
         title: SharedString,
@@ -92,6 +129,14 @@ pub struct Workspace {
     watcher: Option<FolderWatcher>,
     /// The changed files that the app did not read yet.
     changed: Vec<PathBuf>,
+    /// The last command that changed files of the folder. Another folder removes it.
+    last_change: Option<LastChange>,
+    /// The commands that change files now.
+    commands: Vec<FileCommand>,
+    /// The renames that wait for a save.
+    prepared: Vec<PreparedMove>,
+    /// The number of all commands until now. The next command gets it as its `id`.
+    command_count: usize,
     refresh: Task<()>,
     /// Reads the changed files if the changes have no pause.
     latest_refresh: Task<()>,
@@ -126,6 +171,7 @@ impl Workspace {
             })
             .detach();
         }
+        Self::forget_missing_files(cx);
         let (watcher, changes) = if Environment::get(cx).watches_files {
             Self::watch(cx)
         } else {
@@ -144,6 +190,10 @@ impl Workspace {
             control: Control::default(),
             watcher,
             changed: Vec::new(),
+            last_change: None,
+            commands: Vec::new(),
+            prepared: Vec::new(),
+            command_count: 0,
             refresh: Task::ready(()),
             latest_refresh: Task::ready(()),
             is_restoring: false,
@@ -171,12 +221,52 @@ impl Workspace {
         (watcher.ok(), task)
     }
 
+    /// Removes the selected encodings of the files that are gone.
+    fn forget_missing_files(cx: &Context<Self>) {
+        let known = Settings::get(cx).encodings.iter();
+        let mut paths: Vec<_> = known.map(|known| known.path.clone()).collect();
+        // A network folder can need a long time.
+        let searching = cx.background_spawn(async move {
+            paths.retain(|path| matches!(path.try_exists(), Ok(false)));
+            paths
+        });
+        cx.spawn(async move |_, cx| {
+            let missing = searching.await;
+            cx.update(|cx| {
+                Settings::update(cx, |values| {
+                    let encodings = &mut values.encodings;
+                    encodings.retain(|known| !missing.contains(&known.path));
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Returns the encodings of the open files, and the ones that the user selected for the
+    /// other files. Each one is valid only for the bytes that the app last read or wrote.
+    fn encodings(&self, cx: &App) -> Encodings {
+        let selected = Settings::get(cx).encodings.iter();
+        let selected = selected.map(|selected| (selected.path.clone(), selected.known.clone()));
+        let tabs = self.tabs().map(|tab| tab.read(cx));
+        let open = tabs
+            .filter(|tab| !tab.is_draft())
+            .filter_map(|tab| Some((tab.path().to_owned(), tab.disk_encoding()?.clone())));
+        // An open file replaces the older selection.
+        selected.chain(open).collect()
+    }
+
     pub fn folder(&self) -> Option<&Path> {
         self.folder.as_deref()
     }
 
     pub fn index(&self) -> Option<&Arc<Index>> {
         self.index.as_ref()
+    }
+
+    /// Returns the folder of the index. Without an open folder, it is the one that contains
+    /// the document.
+    fn root(&self) -> Option<&Path> {
+        self.index.as_ref().map(|index| index.root())
     }
 
     /// Returns whether the app reads a folder for the first time.
@@ -223,9 +313,10 @@ impl Workspace {
         self.control = Control::default();
         self.is_reading = is_folder;
         let control = self.control.clone();
+        let encodings = self.encodings(cx);
         let reading = cx.background_spawn({
             let path = path.clone();
-            async move { Library::open(&path, &control) }
+            async move { Library::open_as(&path, encodings, &control) }
         });
         cx.spawn(async move |this, cx| {
             let result = reading.await;
@@ -251,6 +342,9 @@ impl Workspace {
     fn install(&mut self, library: Library, is_folder: bool, cx: &mut Context<Self>) {
         let index = library.index();
         let root = index.root().to_owned();
+        if self.root() != Some(&root) {
+            self.last_change = None;
+        }
         self.is_reading = false;
         self.library = Some(Arc::new(library));
         self.index = Some(index);
@@ -261,6 +355,8 @@ impl Workspace {
         }
         self.follow(&root, is_folder);
         self.find_broken_links(cx);
+        // The user can open or close a document while the app reads the folder.
+        self.update_index(Vec::new(), cx);
         cx.emit(WorkspaceEvent::Changed);
         cx.emit(WorkspaceEvent::Indexed);
         cx.notify();
@@ -309,9 +405,18 @@ impl Workspace {
                 tab.update(cx, |tab, cx| tab.check_file(cx));
             }
         }
+        self.update_index(changed, cx);
+    }
+
+    /// Reads the changed files, and the files with another known encoding, into the index.
+    fn update_index(&self, mut changed: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return;
         };
+        changed.extend(library.set_encodings(self.encodings(cx)));
+        if changed.is_empty() {
+            return;
+        }
         let control = self.control.clone();
         let updating = cx.background_spawn({
             let library = library.clone();
@@ -374,35 +479,110 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path = resolved(path);
+        self.read_file(resolved(path), None, target, window, cx);
+    }
+
+    /// Shows a file in the encoding that the user selected, and remembers the encoding. If
+    /// another application changed the file after the question, the app asks again.
+    pub fn open_file_as(
+        &mut self,
+        path: PathBuf,
+        known: KnownEncoding,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.read_file(path, Some(known), target, window, cx);
+    }
+
+    fn read_file(
+        &mut self,
+        path: PathBuf,
+        answer: Option<KnownEncoding>,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(index) = self.tab_of(&path, cx) {
             self.activate(index, cx);
             self.show_target(target, window, cx);
+            let tab = self.tabs[index].tab.clone();
+            if let Some(known) = answer {
+                Settings::update(cx, |values| values.select_encoding(&path, known.clone()));
+                tab.update(cx, |tab, cx| tab.select_encoding(known, cx));
+                self.update_index(Vec::new(), cx);
+                self.save_session(cx);
+            } else if matches!(tab.read(cx).state(), SaveState::Unreadable(_)) {
+                tab.update(cx, Tab::try_again);
+            }
             return;
         }
+        let selected = Settings::get(cx).selected_encoding(&path).cloned();
         let reading = cx.background_spawn({
-            let path = path.clone();
-            async move { Contents::read(&path) }
+            let (path, answer) = (path.clone(), answer.clone());
+            async move {
+                // The remembered encoding belongs to no bytes here. The app then asks again
+                // about an uncertain file, so the user can correct the selection.
+                let earlier = selected.map(|known| KnownEncoding {
+                    encoding: known.encoding,
+                    ..KnownEncoding::default()
+                });
+                Contents::read_known(&path, answer.or(earlier).as_ref())
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = reading.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(contents) => {
+                Ok((contents, known)) => {
                     // A second click can open the same file.
                     if this.tab_of(&path, cx).is_none() {
+                        // Another application can write the file during the question.
+                        if answer.as_ref() == Some(&known) {
+                            let known = known.clone();
+                            Settings::update(cx, |values| values.select_encoding(&path, known));
+                        }
                         let location = Location::File(path.clone());
-                        this.add(location, contents, true, window, cx);
+                        this.add(location, contents, Some(known), window, cx);
                     }
                     this.show_target(target, window, cx);
                     this.remember(&path);
                     this.follow_file(&path, cx);
                 }
+                Err(error) => this.explain_unreadable(path, target, &error, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Asks for the encoding of a file, or shows why the app cannot open it.
+    fn explain_unreadable(
+        &self,
+        path: PathBuf,
+        target: Target,
+        error: &Error,
+        cx: &mut Context<Self>,
+    ) {
+        let Error::UncertainEncoding(encodings) = error else {
+            let title = format!("Stet cannot open {}", format::name(&path));
+            self.fail(title, error, cx);
+            return;
+        };
+        let reading = cx.background_spawn({
+            let (path, encodings) = (path.clone(), encodings.clone());
+            async move { previews(&path, &encodings) }
+        });
+        cx.spawn(async move |this, cx| {
+            let previews = reading.await;
+            // The window can be closed.
+            let _ = this.update(cx, |this, cx| match previews {
+                Ok(previews) => cx.emit(WorkspaceEvent::EncodingNeeded {
+                    path,
+                    target,
+                    previews,
+                }),
                 Err(error) => {
-                    this.fail(
-                        format!("Stet cannot open {}", format::name(&path)),
-                        &error,
-                        cx,
-                    );
+                    let title = format!("Stet cannot open {}", format::name(&path));
+                    this.fail(title, &error, cx);
                 }
             });
         })
@@ -452,19 +632,19 @@ impl Workspace {
             folder: folder.or_else(|| self.folder.clone()),
         };
         let contents = Contents::new("", Settings::get(cx).new_format());
-        self.add(location, contents, false, window, cx);
+        self.add(location, contents, None, window, cx);
     }
 
     fn add(
         &mut self,
         location: Location,
         contents: Contents,
-        has_file: bool,
+        disk: Option<KnownEncoding>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let kept = self.kept.clone();
-        let tab = cx.new(|cx| Tab::new(location, contents, has_file, kept, window, cx));
+        let tab = cx.new(|cx| Tab::new(location, contents, disk, kept, window, cx));
         let events = cx.subscribe_in(&tab, window, |this, tab, event, window, cx| {
             this.handle(tab, event, window, cx);
         });
@@ -479,6 +659,7 @@ impl Workspace {
         };
         self.tabs.insert(position, open);
         self.activate(position, cx);
+        self.update_index(Vec::new(), cx);
     }
 
     fn handle(
@@ -493,18 +674,68 @@ impl Workspace {
         }
         match event {
             TabEvent::Changed => cx.emit(WorkspaceEvent::Changed),
+            TabEvent::EncodingChosen => Self::remember_encoding(tab, cx),
             TabEvent::Saved => {
                 self.save_session(cx);
                 let path = tab.read(cx).path().to_owned();
+                // The text can replace a file with another encoding.
+                if Settings::get(cx).selected_encoding(&path).is_some() {
+                    Self::remember_encoding(tab, cx);
+                }
                 // The index also has to know a file if macOS reports no change.
                 if !tab.read(cx).is_draft() {
                     self.files_changed(vec![path], cx);
                 }
                 cx.emit(WorkspaceEvent::Changed);
             }
+            TabEvent::EncodingNeeded(encodings) => {
+                let path = tab.read(cx).path().to_owned();
+                let error = Error::UncertainEncoding(encodings.clone());
+                self.explain_unreadable(path, Target::Unchanged, &error, cx);
+            }
             TabEvent::OpenLink(link) => self.open_link(tab, link, window, cx),
             TabEvent::SelectionChanged | TabEvent::Scrolled | TabEvent::Analyzed => {}
         }
+    }
+
+    /// Remembers the encoding of a file for the time after its document closes.
+    fn remember_encoding(tab: &Entity<Tab>, cx: &mut Context<Self>) {
+        let tab = tab.read(cx);
+        if tab.is_draft() {
+            return;
+        }
+        let path = tab.path().to_owned();
+        if let Some(known) = tab.disk_encoding().cloned() {
+            Self::remember_known(&path, known, cx);
+        }
+    }
+
+    fn remember_known(path: &Path, known: KnownEncoding, cx: &mut Context<Self>) {
+        if Settings::get(cx).selected_encoding(path) != Some(&known) {
+            Settings::update(cx, |values| values.select_encoding(path, known));
+        }
+    }
+
+    /// Follows the files that a command of the app wrote. A document and a selection then
+    /// belong to the new bytes.
+    fn follow_changes(&self, writes: Vec<Write>, cx: &mut Context<Self>) {
+        for write in &writes {
+            if let Some(index) = self.tab_of(&write.path, cx) {
+                self.tabs[index].tab.update(cx, |tab, _| {
+                    tab.follow_change(&write.old, &write.new);
+                });
+            }
+        }
+        Settings::update(cx, |values| {
+            for write in writes {
+                // The encoding of an older version would make the new one uncertain.
+                let is_known = values.selected_encoding(&write.path).is_some();
+                if is_known || write.hides_encoding {
+                    values.select_encoding(&write.path, write.new);
+                }
+            }
+        });
+        self.save_session(cx);
     }
 
     /// Shows the destination of a link in a document.
@@ -650,6 +881,7 @@ impl Workspace {
         if index < self.active || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
+        self.update_index(Vec::new(), cx);
         self.save_session(cx);
         cx.emit(WorkspaceEvent::Activated);
         cx.emit(WorkspaceEvent::Changed);
@@ -682,69 +914,133 @@ impl Workspace {
 
     /// Gives a file another name, and changes the links to it.
     pub fn rename(&mut self, rename: Rename, window: &Window, cx: &mut Context<Self>) {
+        let Rename { from, to, .. } = rename;
+        let paths = (from.clone(), to.clone());
+        self.move_file(paths, false, window, cx, move |library, saved| {
+            rename_file(library, saved, &from, &to)
+        });
+    }
+
+    /// Restores the name of a file, and the links to it.
+    fn undo_rename(&mut self, renamed: Arc<Renamed>, window: &Window, cx: &mut Context<Self>) {
+        let paths = (renamed.to.clone(), renamed.from.clone());
+        self.move_file(paths, true, window, cx, move |_, _| renamed.undo());
+    }
+
+    /// Saves the documents, and then moves a file from one path to another with
+    /// `operation`. The second argument of `operation` contains the saved files.
+    fn move_file(
+        &mut self,
+        (from, to): (PathBuf, PathBuf),
+        is_undo: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+        operation: impl FnOnce(&Library, &[PathBuf]) -> Result<Renamed, RenameFailure> + Send + 'static,
+    ) {
         let Some(library) = self.library.clone() else {
             return;
         };
         // Every document of the folder can have a new link that the plan does not contain.
         let tabs = self.files_in(library.index().root(), cx);
-        after_save(tabs.clone(), window, cx, move |this, is_saved, _, cx| {
-            if is_saved {
-                this.rename_saved(library, rename, tabs, cx);
-            } else {
-                let title = format!("Stet cannot rename {}", format::name(&rename.from));
+        let saving = tabs.clone();
+        let start = move |this: &mut Self,
+                          is_saved,
+                          waiting: Vec<Waiting>,
+                          cx: &mut Context<Self>| {
+            if !is_saved {
+                let title = format!("Stet cannot rename {}", format::name(&from));
                 Self::explain_problem(title, &tabs, cx);
+                for waiting in waiting {
+                    // No file changed, and the end of the app also needs the save. The waiting
+                    // command ends with its window.
+                    let _ = waiting.send(true);
+                }
+                return;
             }
-        });
+            let mut saved: Vec<PathBuf> = tabs
+                .iter()
+                .map(|tab| tab.read(cx).path().to_owned())
+                .collect();
+            // The save can change the encoding of a document.
+            saved.extend(library.set_encodings(this.encodings(cx)));
+            for tab in &tabs {
+                tab.update(cx, Tab::hold);
+            }
+            let old = library.clone();
+            // A stopped rename would leave links to the old name, so it ignores the control.
+            this.start_command(
+                move |_| {
+                    let result = operation(&old, &saved);
+                    let writes = Write::of_rename(&result);
+                    (result, writes)
+                },
+                move |this, (result, writes), cx| {
+                    let is_same_folder = this.root() == Some(library.index().root());
+                    // A finished undo leaves nothing to take back.
+                    let (state, error) = match result {
+                        Ok(renamed) if is_undo => (Some((renamed, None)), None),
+                        Ok(renamed) => (Some((renamed.clone(), Some(renamed))), None),
+                        Err(failure) => {
+                            let explanation = if is_same_folder && failure.partial.is_some() {
+                                format!("{failure}. {RESTORE_HELP}")
+                            } else {
+                                failure.to_string()
+                            };
+                            let state = failure
+                                .partial
+                                .map(|partial| (partial.renamed, Some(partial.remaining)));
+                            (state, Some(explanation))
+                        }
+                    };
+                    let mut changed = vec![from.clone(), to.clone()];
+                    let mut explanation = None;
+                    if let Some((renamed, record)) = state {
+                        explanation = explain_uncertain(&renamed.uncertain, true);
+                        changed.extend(renamed.changes.into_iter().map(|change| change.path));
+                        this.follow_move(&from, &to, cx);
+                        this.follow_changes(writes, cx);
+                        if is_same_folder {
+                            this.last_change = record.map(Arc::new).map(LastChange::Rename);
+                        }
+                    }
+                    for tab in tabs {
+                        tab.update(cx, Tab::release);
+                    }
+                    this.show_index(&library, cx);
+                    this.files_changed(changed, cx);
+                    let can_undo = is_same_folder && !is_undo;
+                    let (old, new) = (format::name(&from), format::name(&to));
+                    let is_complete = error.is_none();
+                    match error {
+                        Some(error) => this.fail(format!("Stet cannot rename {old}"), &error, cx),
+                        None if is_undo => {
+                            this.report(format!("Restored the name {new}"), None, can_undo, cx);
+                        }
+                        None => {
+                            let title = format!("Renamed {old} to {new}");
+                            this.report(title, explanation, can_undo, cx);
+                        }
+                    }
+                    is_complete
+                },
+                waiting,
+                cx,
+            );
+        };
+        self.prepare_move(saving, start, window, cx);
     }
 
-    fn rename_saved(
-        &mut self,
-        library: Arc<Library>,
-        rename: Rename,
-        held: Vec<Entity<Tab>>,
-        cx: &mut Context<Self>,
-    ) {
-        let Rename { from, to, .. } = rename;
-        let saved: Vec<PathBuf> = held
-            .iter()
-            .map(|tab| tab.read(cx).path().to_owned())
-            .collect();
-        for tab in &held {
-            tab.update(cx, Tab::hold);
-        }
-        let renaming = cx.background_spawn({
-            let (library, from, to) = (library.clone(), from.clone(), to.clone());
-            async move { rename_file(&library, &saved, &from, &to) }
+    /// Changes the paths of the open documents and of the session after a move.
+    fn follow_move(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        self.kept.update(cx, |kept, cx| {
+            kept.rename(from, to);
+            cx.notify();
         });
-        cx.spawn(async move |this, cx| {
-            let result = renaming.await;
-            let _ = this.update(cx, |this, cx| {
-                let (is_moved, changed) = match &result {
-                    Ok(changed) => (true, changed.clone()),
-                    Err(failure) => (failure.is_moved, failure.changed.clone()),
-                };
-                if is_moved {
-                    this.kept.update(cx, |kept, cx| {
-                        kept.rename(&from, &to);
-                        cx.notify();
-                    });
-                    for tab in this.tabs() {
-                        tab.update(cx, |tab, cx| tab.moved(&from, &to, cx));
-                    }
-                    this.save_session(cx);
-                }
-                for tab in held {
-                    tab.update(cx, Tab::release);
-                }
-                this.show_index(&library, cx);
-                this.files_changed([vec![from.clone(), to], changed].concat(), cx);
-                if let Err(failure) = result {
-                    let title = format!("Stet cannot rename {}", format::name(&from));
-                    this.fail(title, &failure, cx);
-                }
-            });
-        })
-        .detach();
+        Settings::update(cx, |values| values.move_encodings(from, to));
+        for tab in self.tabs() {
+            tab.update(cx, |tab, cx| tab.moved(from, to, cx));
+        }
+        self.save_session(cx);
     }
 
     /// Returns the open documents in a folder, or the open document of a file. A draft is
@@ -797,6 +1093,8 @@ impl Workspace {
                     path: tab.path().to_owned(),
                     is_draft: tab.is_draft(),
                     position: tab.editor().read(cx).document().selection().head,
+                    // A draft without a file does not open again.
+                    known: tab.disk_encoding().cloned().unwrap_or_default(),
                 }
             })
             .collect();
@@ -848,10 +1146,20 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 for (saved, contents) in documents {
                     match contents {
-                        Ok(contents) => this.restore_tab(contents, saved, window, cx),
+                        Ok((contents, known)) => {
+                            this.restore_tab(contents, known, saved, window, cx);
+                        }
                         Err(error) => {
-                            let name = format::name(&saved.path);
-                            this.fail(format!("Stet cannot open {name}"), &error, cx);
+                            let is_uncertain = matches!(error, Error::UncertainEncoding(_));
+                            if is_uncertain && !saved.is_draft && saved.known.encoding.is_japanese()
+                            {
+                                // The folder has to leave out the file, also if the user does
+                                // not answer the question.
+                                Self::remember_known(&saved.path, saved.known, cx);
+                                this.update_index(Vec::new(), cx);
+                            }
+                            let target = Target::Range(saved.position..saved.position);
+                            this.explain_unreadable(saved.path, target, &error, cx);
                         }
                     }
                 }
@@ -884,6 +1192,7 @@ impl Workspace {
     fn restore_tab(
         &mut self,
         contents: Contents,
+        known: KnownEncoding,
         saved: SavedTab,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -900,12 +1209,30 @@ impl Workspace {
         } else {
             Location::File(saved.path.clone())
         };
-        self.add(location, contents, true, window, cx);
+        self.add(location, contents, Some(known), window, cx);
         self.show_target(Target::Range(saved.position..saved.position), window, cx);
         if !saved.is_draft {
             self.follow_file(&saved.path, cx);
         }
     }
+}
+
+/// Returns the text of a file in each of the encodings.
+fn previews(path: &Path, encodings: &[Encoding]) -> Result<Vec<Preview>, Error> {
+    let previews = encodings.iter().map(|encoding| {
+        let contents = Contents::read_as(path, Some(*encoding))?;
+        // Lines with only Latin letters are the same in all encodings.
+        let lines = contents.text().lines().filter(|line| !line.is_ascii());
+        let lines = lines
+            .take(PREVIEW_LINES)
+            .map(|line| line.chars().take(PREVIEW_WIDTH).collect::<String>())
+            .collect::<Vec<_>>();
+        Ok(Preview {
+            known: contents.known_encoding(path)?,
+            text: lines.join("\n").into(),
+        })
+    });
+    previews.collect()
 }
 
 /// Returns the address for another app, or `None` when it can start a program.
@@ -931,14 +1258,13 @@ fn rename_file(
     saved: &[PathBuf],
     from: &Path,
     to: &Path,
-) -> Result<Vec<PathBuf>, RenameFailure> {
+) -> Result<Renamed, RenameFailure> {
     let control = Control::default();
     let plan = library
         .update(saved, &control)
         .and_then(|_| library.index().rename(from, to, &control));
     plan.map_err(|error| RenameFailure {
-        is_moved: false,
-        changed: Vec::new(),
+        partial: None,
         error,
     })?
     .apply()

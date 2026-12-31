@@ -205,14 +205,14 @@ impl Rows for Problems {
 }
 
 impl Render for Problems {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = if self.rows.is_empty() {
             Placeholder::new(IconName::Check, "No broken links")
                 .explanation("Every link in this folder has a target.")
                 .render(cx)
                 .into_any_element()
         } else {
-            list::render(self, "problems", cx).into_any_element()
+            list::render(self, "problems", window, cx).into_any_element()
         };
         let count = self.rows.len();
         v_flex()

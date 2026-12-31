@@ -12,16 +12,24 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+block2.workspace = true
+dispatch2.workspace = true
 log.workspace = true
 notify.workspace = true
 objc2.workspace = true
 objc2-app-kit.workspace = true
 objc2-foundation.workspace = true
+objc2-web-kit.workspace = true
 raw-window-handle.workspace = true
 
 [dev-dependencies]
+stet_core.workspace = true
 tempfile.workspace = true
 
 [[test]]
 name = "termination"
+harness = false
+
+[[test]]
+name = "print"
 harness = false

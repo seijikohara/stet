@@ -256,7 +256,7 @@ impl Rows for Files {
 }
 
 impl Render for Files {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let documents = self.workspace.read(cx).index().map_or(0, |index| {
             index
                 .files()
@@ -283,7 +283,7 @@ impl Render for Files {
                 .render(cx)
                 .into_any_element()
         } else {
-            list::render(self, "files", cx).into_any_element()
+            list::render(self, "files", window, cx).into_any_element()
         };
         v_flex()
             .size_full()

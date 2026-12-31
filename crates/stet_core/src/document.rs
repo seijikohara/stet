@@ -4,7 +4,9 @@ mod body;
 mod conflict;
 mod contents;
 mod edit;
+mod encoding;
 mod history;
+mod known;
 mod merge;
 #[cfg(test)]
 mod random;
@@ -18,12 +20,15 @@ pub use self::{
     conflict::Conflict,
     contents::{Contents, Format, TEMPORARY_PREFIX},
     edit::{Edit, Replacement, Selection},
+    encoding::Encoding,
+    known::{Fingerprint, KnownEncoding},
 };
 use self::{
     conflict::Tracked,
     history::{History, Origin},
     merge::{conversion, merge},
 };
+pub(crate) use self::{contents::read_bytes, encoding::Hint};
 use crate::text;
 
 /// A movement of the insertion point that does not depend on the layout.
@@ -97,14 +102,33 @@ impl Document {
         self.saved.clone()
     }
 
-    /// Returns whether the text or a line break differs from the file.
+    /// Returns the encoding and the line break for the next save.
+    pub fn format(&self) -> Format {
+        self.contents.format
+    }
+
+    /// Returns the format of [`Document::saved_contents`].
+    pub fn saved_format(&self) -> Format {
+        self.saved.format
+    }
+
+    /// Selects UTF-8 for the next save. The user cannot undo the selection.
+    pub fn convert_to_utf8(&mut self) {
+        // Many programs do not expect a byte order mark in UTF-8.
+        self.contents.format.encoding = Encoding::Utf8;
+    }
+
+    fn is_converted(&self) -> bool {
+        self.contents.format.encoding != self.saved.format.encoding
+    }
+
+    /// Returns whether the text, a line break, or the encoding differs from the file.
     pub fn is_modified(&self) -> bool {
-        self.contents.body != self.saved.body
+        self.is_converted() || self.contents.body != self.saved.body
     }
 
     /// Records that the file now has these contents.
     pub fn mark_saved(&mut self, contents: Contents) {
-        self.contents.format = contents.format;
         self.saved = contents;
         self.history.seal();
     }
@@ -152,6 +176,16 @@ impl Document {
             });
             self.conflict_count += 1;
         }
+        let format = self.contents.format;
+        self.contents.format = if self.is_converted() {
+            // The user selected the encoding.
+            Format {
+                line_ending: disk.format.line_ending,
+                ..format
+            }
+        } else {
+            disk.format
+        };
         self.mark_saved(disk);
     }
 
@@ -355,6 +389,7 @@ impl Document {
     }
 
     fn record(&mut self, edit: &Edit, origin: Origin) {
+        let edit = &*edit.adapted(self.contents.format.encoding);
         let first = self.contents.format.line_ending;
         let text = Tracked {
             body: &mut self.contents.body,
@@ -519,6 +554,67 @@ mod tests {
         assert_eq!(document.text(), "hello!");
         document.undo();
         assert_eq!(document.text(), "hello");
+    }
+
+    /// The signs of an input method, and the signs of Shift_JIS and EUC-JP.
+    const SIGNS: (&str, &str) = ("〜—‖−¢£¬", "～―∥－￠￡￢");
+
+    fn japanese(text: &str, encoding: Encoding) -> Document {
+        let format = Format {
+            encoding,
+            ..Format::default()
+        };
+        Document::new(Contents::new(text, format))
+    }
+
+    #[test]
+    fn typed_signs_get_the_form_of_the_encoding() {
+        // The bytes of the text decide the encoding.
+        let old = "これは入力";
+        for encoding in [Encoding::ShiftJis, Encoding::EucJp] {
+            let mut document = japanese(old, encoding);
+            type_each(&mut document, SIGNS.0);
+            type_each(&mut document, "a");
+            let text = format!("{}a{old}", SIGNS.1);
+            assert_eq!(document.text(), text);
+            assert_eq!(document.selection().head, text.len() - old.len());
+            // A file with the bytes has the same text as the document.
+            let bytes = document.contents().to_bytes().unwrap();
+            assert_eq!(Contents::from_bytes(bytes).unwrap().text(), text);
+            document.undo();
+            assert_eq!(document.text(), old);
+            document.redo();
+            assert_eq!(document.text(), text);
+        }
+        let mut document = document("");
+        document.insert(SIGNS.0);
+        assert_eq!(document.text(), SIGNS.0);
+    }
+
+    #[test]
+    fn a_sign_with_more_bytes_moves_the_selection() {
+        let mut document = japanese("one two", Encoding::ShiftJis);
+        document.apply(&Edit {
+            replacements: vec![Replacement::new(0..3, "¢1¢"), Replacement::new(4..7, "£2")],
+            selection: Selection {
+                anchor: "¢1¢ £".len(),
+                head: "¢1".len(),
+            },
+        });
+        assert_eq!(document.text(), "￠1￠ ￡2");
+        assert_eq!(document.selected_text(), "￠ ￡");
+        assert!(document.selection().is_reversed());
+        document.undo();
+        assert_eq!(document.text(), "one two");
+
+        // The input method selects a part of its text.
+        document.go(Motion::DocumentEnd, false);
+        document.replace_and_mark(None, "¢〜b", Some(1..2));
+        assert_eq!(document.selected_text(), "～");
+        assert_eq!(document.marked(), Some(7.."one two￠～b".len()));
+        document.replace(None, "¢〜");
+        assert_eq!(document.text(), "one two￠～");
+        assert_eq!(document.marked(), None);
     }
 
     #[test]
@@ -728,7 +824,7 @@ mod tests {
 
     /// Returns the bytes that the application writes.
     fn written(document: &Document) -> String {
-        String::from_utf8(document.contents().to_bytes()).unwrap()
+        String::from_utf8(document.contents().to_bytes().unwrap()).unwrap()
     }
 
     fn read(source: &str) -> Contents {
@@ -762,6 +858,47 @@ mod tests {
         );
         document.undo();
         assert_eq!(written(&document), "one\r\ntwo\nthree\r\n");
+    }
+
+    #[test]
+    fn a_selected_encoding_stays_until_the_next_save() {
+        let format = Format {
+            encoding: Encoding::Utf16Le,
+            line_ending: LineEnding::CrLf,
+        };
+        let file = |text: &str| Contents::new(text, format);
+        let mut document = Document::new(file("one\ntwo\n"));
+        let old = document.contents();
+        document.convert_to_utf8();
+        assert!(document.is_modified());
+        // The app finished a write that started before the selection.
+        document.mark_saved(old);
+        assert!(document.is_modified());
+        document.merge(file("one\ntwo\nthree\n"));
+        assert!(document.is_modified());
+        assert_eq!(written(&document), "one\r\ntwo\r\nthree\r\n");
+        document.mark_saved(document.contents());
+        assert!(!document.is_modified());
+    }
+
+    #[test]
+    fn a_document_gets_the_encoding_and_the_signs_of_the_new_file() {
+        for encoding in [Encoding::ShiftJis, Encoding::EucJp] {
+            let mut document = japanese("一\n二\n", encoding);
+            document.merge(contents("一\n二〜三\n"));
+            assert_eq!(document.text(), "一\n二〜三\n");
+            assert_eq!(document.format().encoding, Encoding::Utf8);
+            assert!(!document.is_modified());
+            // UTF-8 has all signs, so the text of the user also stays.
+            document.go(Motion::DocumentStart, false);
+            type_each(&mut document, "—");
+            assert_eq!(written(&document), "—一\n二〜三\n");
+        }
+        // The other direction: the next save writes Shift_JIS.
+        let mut document = document("一\n二\n");
+        document.merge(japanese("一\n二\n三\n", Encoding::ShiftJis).contents());
+        assert_eq!(document.format().encoding, Encoding::ShiftJis);
+        assert!(!document.is_modified());
     }
 
     #[test]

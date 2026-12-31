@@ -6,7 +6,7 @@ use memchr::memchr_iter;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization as _;
 
-use super::front_matter;
+use super::{front_matter, html};
 use crate::{
     markdown::{Block, BlockKind, Link, LinkKind, Markdown, Style},
     visible,
@@ -29,6 +29,9 @@ pub struct Page {
     pub headings: Vec<Heading>,
     /// The links, the images, and the definitions of reference links.
     pub links: Vec<PageLink>,
+    /// The targets of `<a href>` and `<img src>`, in the order of the text. Only a rename
+    /// uses them.
+    pub html_links: Vec<PageLink>,
     /// The tags in the front matter and in the text.
     pub tags: Vec<Tag>,
     /// The names that HTML elements define, such as `<a id="name">`.
@@ -54,6 +57,8 @@ pub struct PageLink {
     /// The notation. [`LinkKind::Reference`] is the line `[label]: target`, and the
     /// links that use the label are not in the index.
     pub kind: LinkKind,
+    /// Whether the link is an attribute of an HTML element.
+    pub is_html: bool,
     /// Whether the link shows an image.
     pub is_image: bool,
     /// The target without escapes.
@@ -86,6 +91,7 @@ impl Page {
             title: String::new(),
             headings: headings(markdown),
             links: Vec::new(),
+            html_links: Vec::new(),
             tags: Vec::new(),
             names: Vec::new(),
         };
@@ -99,15 +105,19 @@ impl Page {
                     page.tags = front_matter.tags;
                 }
                 BlockKind::Paragraph if is_jsx && is_module_line(&block.source) => {}
-                BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Table(_) => {
+                BlockKind::Paragraph
+                | BlockKind::Heading(_)
+                | BlockKind::Table(_)
+                | BlockKind::CalloutTitle(_) => {
                     page.add_spans(block, start);
                     page.add_tags(block, start);
                 }
-                BlockKind::Html => page.add_names(&block.source),
+                BlockKind::Html => page.add_html(&block.source, start),
                 BlockKind::Definition(definition) => {
                     let destination = in_text(&definition.destination, start);
                     page.links.push(PageLink {
                         kind: LinkKind::Reference,
+                        is_html: false,
                         is_image: false,
                         target: definition.target.clone(),
                         range: in_text(&(0..block.source.trim_ascii_end().len()), start),
@@ -174,7 +184,7 @@ impl Page {
                 Style::Link(link) => (link, false),
                 Style::Image(link) => (link, true),
                 Style::Html => {
-                    self.add_names(&block.source[span.range.clone()]);
+                    self.add_html(&block.source[span.range.clone()], span.range.start + start);
                     continue;
                 }
                 _ => continue,
@@ -191,6 +201,7 @@ impl Page {
             };
             self.links.push(PageLink {
                 kind: *kind,
+                is_html: false,
                 is_image,
                 target: target.clone(),
                 range: in_text(&span.range, start),
@@ -199,7 +210,17 @@ impl Page {
         }
     }
 
-    fn add_names(&mut self, html: &str) {
+    /// Adds the names and the links of an HTML text. `start` is its position in the page.
+    fn add_html(&mut self, html: &str, start: usize) {
+        self.html_links
+            .extend(html::links(html).map(|link| PageLink {
+                kind: LinkKind::Inline,
+                is_html: true,
+                is_image: link.is_image,
+                target: link.target,
+                range: in_text(&link.range, start),
+                destination: in_text(&link.destination, start),
+            }));
         let names = NAME.captures_iter(html).filter_map(|captures| {
             let name = captures.get(1)?.as_str();
             Some(name.nfc().collect::<String>())

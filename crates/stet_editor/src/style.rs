@@ -189,6 +189,7 @@ impl Style {
             Callout::Important => self.callouts.important,
             Callout::Warning => self.callouts.warning,
             Callout::Caution => self.callouts.caution,
+            Callout::Other => self.muted,
         }
     }
 

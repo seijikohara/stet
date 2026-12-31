@@ -1,11 +1,12 @@
 //! Small elements that several parts of the window share.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Entity, HighlightStyle, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, TestSupportExt as _, Window,
+    AnyElement, App, Div, ElementId, Entity, FocusHandle, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _,
+    Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -22,6 +23,7 @@ use gpui_kit::{
 use stet_core::library::Excerpt;
 
 use crate::{
+    actions::{CHOICE_CONTEXT, SelectNext, SelectPrevious},
     assets::IconName,
     theme::{BODY, CAPTION, TITLE},
 };
@@ -157,19 +159,64 @@ pub fn icon_button(
         .tooltip(label)
 }
 
+/// Returns the focus of a group of choices. The Tab key moves the keyboard to the group, and
+/// the arrow keys to its choices.
+pub fn choice_focus(cx: &App) -> FocusHandle {
+    cx.focus_handle().tab_stop(true)
+}
+
+/// Adds the keyboard to a group of choices. An arrow key selects the choice beside the
+/// selected one, and the group keeps the keyboard.
+pub fn with_arrow_keys<T, F>(
+    group: Stateful<Div>,
+    focus: &FocusHandle,
+    choices: Vec<T>,
+    selected: T,
+    on_select: F,
+) -> impl IntoElement + use<T, F>
+where
+    T: Copy + PartialEq + 'static,
+    F: Fn(T, &mut Window, &mut App) + 'static,
+{
+    let focus_after = focus.clone();
+    let step = Rc::new(move |distance: isize, window: &mut Window, cx: &mut App| {
+        let current = choices.iter().position(|choice| *choice == selected);
+        let next = current.map_or(Some(0), |current| current.checked_add_signed(distance));
+        if let Some(choice) = next.and_then(|next| choices.get(next)) {
+            on_select(*choice, window, cx);
+            // A new page can take the keyboard.
+            focus_after.focus(window, cx);
+        }
+    });
+    let step_back = Rc::clone(&step);
+    group
+        .test_support()
+        .key_context(CHOICE_CONTEXT)
+        .track_focus(focus)
+        // A click does not take the keyboard from the document.
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_action(move |_: &SelectNext, window, cx| step(1, window, cx))
+        .on_action(move |_: &SelectPrevious, window, cx| step_back(-1, window, cx))
+}
+
 /// Shows the names of some views above the selected one. A red line marks the selected
 /// name.
 pub fn tab_strip<T: Copy + PartialEq + 'static, F>(
     label: &'static str,
     tabs: &[(T, &'static str)],
     selected: T,
+    focus: &FocusHandle,
     on_select: F,
+    window: &Window,
     cx: &App,
 ) -> impl IntoElement + use<T, F>
 where
     F: Fn(T, &mut Window, &mut App) + Clone + 'static,
 {
     let theme = cx.theme();
+    let has_focus = focus.is_focused(window);
+    let choices = tabs.iter().map(|(tab, _)| *tab).collect();
+    let on_key = on_select.clone();
     let tabs = tabs.iter().map(|&(tab, name)| {
         let is_selected = tab == selected;
         let on_select = on_select.clone();
@@ -208,15 +255,20 @@ where
                         .bg(crate::theme::mark(cx)),
                 )
             })
+            .when(is_selected && has_focus, |this| {
+                let ring = div().absolute().inset_0().rounded(theme.radius);
+                this.child(ring.border_1().border_color(theme.ring))
+            })
             .on_click(move |_, window, cx| on_select(tab, window, cx))
     });
-    h_flex()
+    let strip = h_flex()
         .id(label)
         .role(Role::TabList)
         .aria_label(label)
         .flex_none()
         .gap_1()
-        .children(tabs)
+        .children(tabs);
+    with_arrow_keys(strip, focus, choices, selected, on_key)
 }
 
 /// Moves the keyboard to a field, and selects a part of its text.

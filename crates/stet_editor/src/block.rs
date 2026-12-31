@@ -480,7 +480,7 @@ impl Builder<'_> {
             BlockKind::Heading(level) => self.heading(usize::from(*level)),
             BlockKind::Blank => self.blank(),
             BlockKind::Rule => self.rule(),
-            BlockKind::CalloutTitle(callout) => self.callout_title(*callout),
+            BlockKind::CalloutTitle(title) => self.callout_title(title),
             BlockKind::Html => self.html(),
             BlockKind::Code(code) => self.code(code),
             BlockKind::FrontMatter => self.front_matter(),
