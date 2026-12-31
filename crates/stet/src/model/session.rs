@@ -8,7 +8,7 @@ use std::{
 use gpui_kit::App;
 use stet_core::{
     Error,
-    document::{Contents, Encoding, KnownEncoding, TEMPORARY_PREFIX},
+    document::{Contents, KnownEncoding, TEMPORARY_PREFIX},
 };
 
 use crate::{
@@ -90,14 +90,18 @@ impl Session {
             path,
             is_draft: true,
             position: 0,
-            encoding: Encoding::default(),
+            known: KnownEncoding::default(),
         };
         paths.into_iter().map(draft).collect()
     }
 }
 
 fn read(tab: &SavedTab) -> ReadFile {
-    let contents = Contents::read_as(&tab.path, Some(tab.encoding))?;
+    if !tab.is_draft {
+        return Contents::read_known(&tab.path, Some(&tab.known));
+    }
+    // Only Stet writes a draft. The app can end between a save and the change of the list.
+    let contents = Contents::read_as(&tab.path, Some(tab.known.encoding))?;
     let known = contents.known_encoding(&tab.path)?;
     Ok((contents, known))
 }

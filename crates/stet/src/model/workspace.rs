@@ -1090,7 +1090,8 @@ impl Workspace {
                     path: tab.path().to_owned(),
                     is_draft: tab.is_draft(),
                     position: tab.editor().read(cx).document().selection().head,
-                    encoding: tab.format(cx).encoding,
+                    // A draft without a file does not open again.
+                    known: tab.disk_encoding().cloned().unwrap_or_default(),
                 }
             })
             .collect();

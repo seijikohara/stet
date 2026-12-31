@@ -88,9 +88,10 @@ pub struct SavedTab {
     pub is_draft: bool,
     /// The insertion point in bytes.
     pub position: usize,
-    /// The encoding of the file. The user can have selected it.
-    #[serde(with = "SavedEncoding", default)]
-    pub encoding: Encoding,
+    /// The encoding of the file that Stet last read or wrote. The document can have another
+    /// one for its next save. The value has no effect after a change of the file.
+    #[serde(flatten, with = "SavedKnownEncoding")]
+    pub known: KnownEncoding,
 }
 
 /// The encoding that the user selected for a file.
@@ -106,7 +107,7 @@ pub struct SelectedEncoding {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "KnownEncoding")]
 struct SavedKnownEncoding {
-    #[serde(with = "SavedEncoding")]
+    #[serde(with = "SavedEncoding", default)]
     encoding: Encoding,
     /// An older version of the app did not save the value. The encoding then has no effect.
     #[serde(with = "SavedFingerprint", default, skip_serializing_if = "is_missing")]

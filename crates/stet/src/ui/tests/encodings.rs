@@ -9,7 +9,7 @@ const NOTE: &str = "これはメモです。\n";
 /// The bytes in Shift_JIS are also valid in EUC-JP.
 pub(super) const HALF_WIDTH: &str = "job ｶﾀｶﾅ､ｶﾀｶﾅ｡\n";
 /// The bytes in UTF-8 are also valid in Shift_JIS.
-const ROMANIAN: &str = "job: roșii [b](b.md)\n";
+pub(super) const ROMANIAN: &str = "job: roșii [b](b.md)\n";
 /// The place of UTF-8 in the question about the encoding of the text.
 const ROMANIAN_CHOICE: usize = 1;
 /// A save needs fewer steps of the test scheduler. More steps mean that it repeats itself.
@@ -44,15 +44,15 @@ impl Scene<'_> {
         });
     }
 
-    fn bytes(&self, name: &str) -> Vec<u8> {
+    pub(super) fn bytes(&self, name: &str) -> Vec<u8> {
         fs::read(self.path(name)).unwrap()
     }
 
-    fn encoding(&mut self) -> Encoding {
+    pub(super) fn encoding(&mut self) -> Encoding {
         self.tab(|tab, cx| tab.format(cx).encoding)
     }
 
-    fn asks(&mut self) -> bool {
+    pub(super) fn asks(&mut self) -> bool {
         self.act(|window, cx| window.has_active_dialog(cx))
     }
 
@@ -67,7 +67,7 @@ impl Scene<'_> {
     }
 
     /// Replaces a word in the folder, and restores it. Returns the changed file.
-    fn replace_and_undo(&mut self, name: &str, new: &str) -> Vec<u8> {
+    pub(super) fn replace_and_undo(&mut self, name: &str, new: &str) -> Vec<u8> {
         self.prepare_replacement("job", new);
         self.click("replace");
         let changed = self.bytes(name);
@@ -470,14 +470,14 @@ fn the_search_names_the_number_of_the_other_documents(cx: &mut TestAppContext) {
 }
 
 /// Texts whose bytes are also valid in UTF-8, where they are rare letters.
-const SHORT_TEXTS: [(&[u8], Encoding); 2] = [
+pub(super) const SHORT_TEXTS: [(&[u8], Encoding); 2] = [
     // `job: 店名` in EUC-JP.
     (b"job: \xC5\xB9\xCC\xBE\n", Encoding::EucJp),
     // `job: ﾈｺ` in Shift_JIS.
     (b"job: \xC8\xBA\n", Encoding::ShiftJis),
 ];
 /// `café job` in UTF-8, whose bytes are `caf辿 job` in EUC-JP.
-const CAFE: &[u8] = b"caf\xC3\xA9 job\n";
+pub(super) const CAFE: &[u8] = b"caf\xC3\xA9 job\n";
 /// `café 作業` in UTF-8.
 const CAFE_TASK: &[u8] = b"caf\xC3\xA9 \xE4\xBD\x9C\xE6\xA5\xAD\n";
 
