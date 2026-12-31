@@ -1,7 +1,13 @@
 //! The commands that change many files, and their common undo.
 
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 
+use futures_channel::oneshot;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Window};
 use stet_core::{
     Control, Error,
@@ -21,6 +27,8 @@ const CHANGED_LATER: &str = "has later changes";
 /// text of the file, also when the user selected an encoding for the open document.
 const UNCERTAIN_ENCODING: &str =
     "can have several encodings. Open the file, and convert it to UTF-8";
+/// The reason for a file that the command did not reach before the end of the app.
+const STOPPED: &str = "keeps its text, because Stet was about to quit";
 
 /// A command that [`Workspace::undo_changes`] can take back.
 #[derive(Debug)]
@@ -29,9 +37,31 @@ pub(super) enum LastChange {
     Rename(Arc<Renamed>),
 }
 
+/// A command that changes files in the background.
+pub(super) struct FileCommand {
+    id: usize,
+    kind: CommandKind,
+    /// Stops the command before its next file.
+    control: Control,
+    /// The files that the command changes on the disk.
+    paths: Vec<PathBuf>,
+    /// The open documents of the files.
+    held: Vec<Entity<Tab>>,
+    /// The folder at the start of the command.
+    root: Option<PathBuf>,
+    /// Informs the commands that wait for the end.
+    waiting: Vec<oneshot::Sender<()>>,
+}
+
+enum CommandKind {
+    /// The numbers are the matches in each file.
+    Replace(HashMap<PathBuf, usize>),
+    Restore,
+}
+
 /// The result of a command that changed many files.
 #[derive(Debug, Default)]
-struct Outcome {
+pub(super) struct Outcome {
     changes: Vec<FileChange>,
     /// The reasons for the files that the app did not change.
     skipped: Vec<String>,
@@ -57,6 +87,16 @@ impl Outcome {
     fn skip(&mut self, path: &Path, reason: &str) {
         self.skipped
             .push(format!("{} {reason}", format::name(path)));
+    }
+
+    /// Skips a step that the command did not reach.
+    fn stop(&mut self, operation: Operation) {
+        if let Some(path) = operation.path() {
+            self.skip(path, STOPPED);
+        }
+        if let Operation::Restore(change) = operation {
+            self.remaining.push(change);
+        }
     }
 
     /// Returns the reasons for the skipped files.
@@ -98,7 +138,7 @@ impl Operation {
         }
     }
 
-    fn run(self, outcome: &mut Outcome) {
+    fn run(self, outcome: &mut Outcome, control: &Control) {
         match self {
             Self::Replace(file) => match file.apply() {
                 Ok(change) => outcome.changes.push(change),
@@ -112,14 +152,31 @@ impl Operation {
                 }
             },
             Self::FindUncertain(index, query) => {
-                // The same query already had results, so it has no error.
-                let files = index.uncertain_matches(&query, &Control::default());
+                // The same query already had results, so the only error is the
+                // cancellation.
+                let files = index.uncertain_matches(&query, control);
                 for path in files.unwrap_or_default() {
                     outcome.skip(&path, UNCERTAIN_ENCODING);
                 }
             }
         }
     }
+}
+
+/// Runs the steps in their order. After a cancellation, the other files keep their text.
+fn run(
+    operations: impl IntoIterator<Item = Operation>,
+    mut outcome: Outcome,
+    control: &Control,
+) -> Outcome {
+    for operation in operations {
+        if control.is_canceled() {
+            outcome.stop(operation);
+        } else {
+            operation.run(&mut outcome, control);
+        }
+    }
+    outcome
 }
 
 impl Workspace {
@@ -170,29 +227,33 @@ impl Workspace {
         if let Some(index) = self.index.clone() {
             operations.push(Operation::FindUncertain(index, query));
         }
-        let finish = move |this: &mut Self,
-                           outcome: Outcome,
-                           is_same_folder: bool,
-                           cx: &mut Context<Self>| {
-            let count = outcome.changes.iter().map(|change| counts[&change.path]);
-            let title = if outcome.changes.is_empty() {
-                "Stet replaced nothing".to_owned()
-            } else {
-                format!(
-                    "Replaced {} in {}",
-                    format::count(count.sum(), "match"),
-                    format::count(outcome.changes.len(), "document")
-                )
-            };
-            let explanation = outcome.explanation();
-            let can_undo = is_same_folder && !outcome.changes.is_empty();
-            // A replacement without a change keeps the changes before it.
-            if can_undo {
-                this.last_change = Some(LastChange::Files(outcome.changes));
-            }
-            this.report(title, explanation, can_undo, cx);
+        self.change_files(CommandKind::Replace(counts), operations, outcome, cx);
+    }
+
+    fn finish_replacement(
+        &mut self,
+        counts: &HashMap<PathBuf, usize>,
+        outcome: Outcome,
+        is_same_folder: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let count = outcome.changes.iter().map(|change| counts[&change.path]);
+        let title = if outcome.changes.is_empty() {
+            "Stet replaced nothing".to_owned()
+        } else {
+            format!(
+                "Replaced {} in {}",
+                format::count(count.sum(), "match"),
+                format::count(outcome.changes.len(), "document")
+            )
         };
-        self.change_files(operations, outcome, cx, finish);
+        let explanation = outcome.explanation();
+        let can_undo = is_same_folder && !outcome.changes.is_empty();
+        // A replacement without a change keeps the changes before it.
+        if can_undo {
+            self.last_change = Some(LastChange::Files(outcome.changes));
+        }
+        self.report(title, explanation, can_undo, cx);
     }
 
     /// Takes back the last rename, or the last replacement in the folder.
@@ -234,23 +295,23 @@ impl Workspace {
                 }
             }
         }
-        let finish =
-            |this: &mut Self, outcome: Outcome, is_same_folder: bool, cx: &mut Context<Self>| {
-                let title = if outcome.changes.is_empty() {
-                    "Stet restored nothing".to_owned()
-                } else {
-                    let count = format::count(outcome.changes.len(), "document");
-                    format!("Restored {count}")
-                };
-                let mut explanation = outcome.explanation();
-                // The user can start another command before the end of the undo.
-                if is_same_folder && this.last_change.is_none() && !outcome.remaining.is_empty() {
-                    explanation = explanation.map(|text| format!("{text} {RESTORE_HELP}.").into());
-                    this.last_change = Some(LastChange::Files(outcome.remaining));
-                }
-                this.report(title, explanation, false, cx);
-            };
-        self.change_files(operations, outcome, cx, finish);
+        self.change_files(CommandKind::Restore, operations, outcome, cx);
+    }
+
+    fn finish_restoring(&mut self, outcome: Outcome, is_same_folder: bool, cx: &mut Context<Self>) {
+        let title = if outcome.changes.is_empty() {
+            "Stet restored nothing".to_owned()
+        } else {
+            let count = format::count(outcome.changes.len(), "document");
+            format!("Restored {count}")
+        };
+        let mut explanation = outcome.explanation();
+        // The user can start another command before the end of the undo.
+        if is_same_folder && self.last_change.is_none() && !outcome.remaining.is_empty() {
+            explanation = explanation.map(|text| format!("{text} {RESTORE_HELP}.").into());
+            self.last_change = Some(LastChange::Files(outcome.remaining));
+        }
+        self.report(title, explanation, false, cx);
     }
 
     /// Returns the open document of a file if the disk does not have its complete text.
@@ -259,15 +320,14 @@ impl Workspace {
         tab.read(cx).is_unsaved(cx).then(|| tab.clone())
     }
 
-    /// Changes files in the background, and then calls `finish`. Its third argument tells
-    /// whether the same folder is still open. The open documents do not write their files at
-    /// the same time.
+    /// Changes files in the background. The open documents do not write their files at the
+    /// same time.
     fn change_files(
-        &self,
+        &mut self,
+        kind: CommandKind,
         operations: Vec<Operation>,
-        mut outcome: Outcome,
+        outcome: Outcome,
         cx: &mut Context<Self>,
-        finish: impl FnOnce(&mut Self, Outcome, bool, &mut Context<Self>) + 'static,
     ) {
         let paths = operations.iter().filter_map(Operation::path);
         let paths: Vec<_> = paths.map(Path::to_owned).collect();
@@ -276,26 +336,99 @@ impl Workspace {
         for tab in &held {
             tab.update(cx, Tab::hold);
         }
-        let root = self.root().map(Path::to_owned);
-        let changing = cx.background_spawn(async move {
-            for operation in operations {
-                operation.run(&mut outcome);
+        let control = Control::default();
+        let (sender, ended) = oneshot::channel();
+        let changing = cx.background_spawn({
+            let control = control.clone();
+            async move {
+                let outcome = run(operations, outcome, &control);
+                // The window can be closed.
+                let _ = sender.send(());
+                outcome
             }
-            outcome
         });
+        let id = self.command_count;
+        self.command_count += 1;
+        let command = FileCommand {
+            id,
+            kind,
+            control,
+            paths,
+            held,
+            root: self.root().map(Path::to_owned),
+            waiting: Vec::new(),
+        };
+        self.commands.push((command, changing));
         cx.spawn(async move |this, cx| {
-            let outcome = changing.await;
             // The window can be closed.
+            let _ = ended.await;
             let _ = this.update(cx, |this, cx| {
-                for tab in held {
-                    tab.update(cx, Tab::release);
+                // `stop_changes_before` can be faster than this task.
+                let index = this
+                    .commands
+                    .iter()
+                    .position(|(command, _)| command.id == id);
+                if let Some(index) = index {
+                    let (command, changing) = this.commands.remove(index);
+                    let outcome = cx.foreground_executor().block_on(changing);
+                    this.finish(command, outcome, cx);
                 }
-                this.files_changed(paths, cx);
-                let is_same_folder = this.root() == root.as_deref();
-                finish(this, outcome, is_same_folder, cx);
             });
         })
         .detach();
+    }
+
+    fn finish(&mut self, command: FileCommand, outcome: Outcome, cx: &mut Context<Self>) {
+        for tab in command.held {
+            tab.update(cx, Tab::release);
+        }
+        self.files_changed(command.paths, cx);
+        let is_same_folder = self.root() == command.root.as_deref();
+        match command.kind {
+            CommandKind::Replace(counts) => {
+                self.finish_replacement(&counts, outcome, is_same_folder, cx);
+            }
+            CommandKind::Restore => self.finish_restoring(outcome, is_same_folder, cx),
+        }
+        for waiting in command.waiting {
+            // The waiting command ends with its window.
+            let _ = waiting.send(());
+        }
+    }
+
+    /// Returns whether a replacement or its undo changes files.
+    pub fn is_changing_files(&self) -> bool {
+        !self.commands.is_empty()
+    }
+
+    /// Stops the changes of files before their next file. Each result comes after the end
+    /// of the current file.
+    pub fn stop_changes(&mut self) -> Vec<oneshot::Receiver<()>> {
+        let commands = self.commands.iter_mut().map(|(command, _)| {
+            command.control.cancel();
+            let (sender, receiver) = oneshot::channel();
+            command.waiting.push(sender);
+            receiver
+        });
+        commands.collect()
+    }
+
+    /// Stops the changes of files, and waits for the end of the current file until
+    /// `deadline`. Only the end of the app needs the function, because macOS does not wait
+    /// for a task.
+    pub fn stop_changes_before(&mut self, deadline: Instant, cx: &mut Context<Self>) {
+        for (command, _) in &self.commands {
+            command.control.cancel();
+        }
+        for (command, mut changing) in std::mem::take(&mut self.commands) {
+            let limit = deadline.saturating_duration_since(cx.background_executor().now());
+            let executor = cx.foreground_executor();
+            match executor.block_with_timeout(limit, &mut changing).ok() {
+                Some(outcome) => self.finish(command, outcome, cx),
+                // The task of `change_files` finishes the command later.
+                None => self.commands.push((command, changing)),
+            }
+        }
     }
 
     /// Reports the end of a command. The message offers the undo if `can_undo` is true.
@@ -312,5 +445,48 @@ impl Workspace {
             can_undo,
         });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use stet_core::document::{Contents, Replacement};
+
+    use super::*;
+
+    #[test]
+    fn a_stopped_command_does_not_start_with_the_next_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let changes = ["a.md", "b.md", "c.md"].map(|name| {
+            let path = folder.path().join(name);
+            fs::write(&path, "job").unwrap();
+            let old = Contents::read(&path).unwrap();
+            let change = FileChange::new(path, old, &[Replacement::new(0..3, "task")]);
+            change.apply().unwrap();
+            change
+        });
+        let control = Control::default();
+        // The app quits during the work on the first file.
+        let operations = changes.clone().into_iter().map(|change| {
+            if change == changes[1] {
+                control.cancel();
+            }
+            Operation::Restore(change)
+        });
+        let outcome = run(operations, Outcome::default(), &control);
+        let texts = changes
+            .each_ref()
+            .map(|change| fs::read_to_string(&change.path).unwrap());
+        assert_eq!(texts, ["job", "task", "task"]);
+        assert_eq!(outcome.changes, changes[..1]);
+        // The user can repeat the undo for the other files.
+        assert_eq!(outcome.remaining, changes[1..]);
+        assert_eq!(
+            outcome.explanation().unwrap(),
+            "Stet did not change 2 documents. b.md keeps its text, because Stet was about to \
+             quit. c.md keeps its text, because Stet was about to quit."
+        );
     }
 }

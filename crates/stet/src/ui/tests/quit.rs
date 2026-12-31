@@ -193,3 +193,87 @@ fn a_question_during_an_update_is_a_refusal(cx: &mut TestAppContext) {
     scene.act(|_, _| assert!(!question.can_quit()));
     assert!(question.can_quit());
 }
+
+const JOBS: [(&str, &str); 3] = [
+    ("a.md", "The job.\n"),
+    ("b.md", "The job.\n"),
+    ("c.md", "One.\n"),
+];
+
+impl Scene<'_> {
+    /// Starts a replacement in the folder. The test scheduler does not run it.
+    fn start_replacement(&mut self) {
+        self.prepare_replacement("job", "task");
+        self.step(|window, cx| window.click("replace", cx));
+    }
+
+    /// Checks that no file of [`JOBS`] changes, also after the end of the window.
+    fn check_no_later_change(&mut self) {
+        self.cx.executor().advance_clock(PAUSE);
+        self.cx.run_until_parked();
+        for (name, text) in JOBS {
+            assert_eq!(self.read(name), text, "{name}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_replacement_ends_before_the_answer_to_macos(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &JOBS);
+    let question = scene.question();
+    scene.start_replacement();
+    assert!(question.can_quit());
+    scene.check_no_later_change();
+}
+
+#[gpui_kit::test]
+fn macos_does_not_wait_for_a_slow_replacement(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &JOBS);
+    let question = scene.question();
+    scene.start_replacement();
+    scene.set_ticks(0);
+    assert!(!question.can_quit());
+    assert!(!question.can_quit(), "macOS can ask again");
+    // The app ends the replacement, and then quits on its own.
+    scene.cx.run_until_parked();
+    assert!(!scene.is_open());
+    assert!(question.can_quit());
+    scene.check_no_later_change();
+}
+
+#[gpui_kit::test]
+fn the_window_closes_after_the_end_of_a_replacement(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &JOBS);
+    scene.start_replacement();
+    scene.step(|window, cx| window.dispatch_action(Box::new(actions::Quit), cx));
+    assert!(scene.is_open());
+    scene.cx.run_until_parked();
+    assert!(!scene.is_open());
+    scene.check_no_later_change();
+}
+
+#[gpui_kit::test]
+fn the_app_names_the_files_after_a_canceled_quit(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &JOBS);
+    let question = scene.question();
+    scene.change_without_save("c.md");
+    let reports = scene.reports();
+    scene.start_replacement();
+    assert!(!question.can_quit());
+    assert_eq!(
+        reports.take(),
+        [
+            "Stet replaced nothing. Stet did not change 2 documents. a.md keeps its text, \
+             because Stet was about to quit. b.md keeps its text, because Stet was about to \
+             quit."
+        ]
+    );
+    // The dialog of the replacement disappears first.
+    scene.act(|_, _| {});
+    scene.click("cancel");
+    scene.check_no_later_change();
+    // The user can repeat the replacement.
+    scene.prepare_replacement("job", "task");
+    scene.click("replace");
+    assert_eq!(scene.read("a.md"), "The task.\n");
+}

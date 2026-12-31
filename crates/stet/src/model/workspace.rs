@@ -21,7 +21,7 @@ use stet_core::{
 };
 use stet_macos::FolderWatcher;
 
-use self::changes::LastChange;
+use self::changes::{FileCommand, LastChange, Outcome};
 use super::{
     after_save,
     kept::Kept,
@@ -126,6 +126,10 @@ pub struct Workspace {
     changed: Vec<PathBuf>,
     /// The last command that changed files of the folder. Another folder removes it.
     last_change: Option<LastChange>,
+    /// The commands that change files now.
+    commands: Vec<(FileCommand, Task<Outcome>)>,
+    /// The number of all commands until now. The next command gets it as its `id`.
+    command_count: usize,
     refresh: Task<()>,
     /// Reads the changed files if the changes have no pause.
     latest_refresh: Task<()>,
@@ -179,6 +183,8 @@ impl Workspace {
             watcher,
             changed: Vec::new(),
             last_change: None,
+            commands: Vec::new(),
+            command_count: 0,
             refresh: Task::ready(()),
             latest_refresh: Task::ready(()),
             is_restoring: false,

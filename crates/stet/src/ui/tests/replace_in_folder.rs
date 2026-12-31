@@ -13,7 +13,7 @@ use crate::model::WorkspaceEvent;
 
 impl Scene<'_> {
     /// Collects the messages about changed files from now on.
-    fn reports(&mut self) -> Rc<RefCell<Vec<String>>> {
+    pub(super) fn reports(&mut self) -> Rc<RefCell<Vec<String>>> {
         let reports = Rc::<RefCell<Vec<String>>>::default();
         let (collected, shell) = (Rc::clone(&reports), self.shell.clone());
         self.cx.update(|cx| {
@@ -34,7 +34,7 @@ impl Scene<'_> {
     }
 
     /// Searches the folder, opens the dialog, and types the new text.
-    fn prepare_replacement(&mut self, query: &str, new: &str) {
+    pub(super) fn prepare_replacement(&mut self, query: &str, new: &str) {
         self.press("shift-cmd-f");
         self.input(query);
         self.click("replace-in-folder");

@@ -565,13 +565,17 @@ impl Shell {
 
     /// Returns whether macOS can end the app now. The app writes the documents before the
     /// function returns, so a logout does not stop because of a save. Only a save that
-    /// needs more than two seconds stops the logout.
+    /// needs more than two seconds stops the logout. A replacement in the folder stops
+    /// after its current file.
     ///
     /// If the function returns `false`, the window shows a question or a problem, or it
     /// closes after the last save.
     pub fn can_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // All documents share the limit.
+        // All files share the limit. A document cannot save its text during a replacement.
         let deadline = cx.background_executor().now() + LAST_SAVE_LIMIT;
+        self.workspace.update(cx, |workspace, cx| {
+            workspace.stop_changes_before(deadline, cx);
+        });
         for tab in self.tabs(cx) {
             tab.update(cx, |tab, cx| tab.save_now(deadline, cx));
         }
@@ -590,8 +594,8 @@ impl Shell {
 
     /// Returns whether the window can close now. The app first writes all documents.
     fn can_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let tabs = self.tabs(cx);
-        if self.is_closing && tabs.iter().any(|tab| tab.read(cx).is_unsaved(cx)) {
+        let has_unsaved = self.tabs(cx).iter().any(|tab| tab.read(cx).is_unsaved(cx));
+        if self.is_closing && (has_unsaved || self.workspace.read(cx).is_changing_files()) {
             return false;
         }
         self.can_close_without(Vec::new(), window, cx)
@@ -618,14 +622,34 @@ impl Shell {
         false
     }
 
-    /// Writes all documents without the `discarded` ones, and then closes the window.
-    /// Returns whether the window can close now.
+    /// Stops the changes of files, writes all documents without the `discarded` ones, and
+    /// then closes the window. Returns whether the window can close now.
     fn save_all_and_close(
         &mut self,
         discarded: Vec<Entity<Tab>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let changes = self
+            .workspace
+            .update(cx, |workspace, _| workspace.stop_changes());
+        if !changes.is_empty() {
+            self.is_closing = true;
+            cx.spawn_in(window, async move |this, cx| {
+                for change in changes {
+                    // The window can be closed.
+                    let _ = change.await;
+                }
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.is_closing = false;
+                    if this.save_all_and_close(discarded, window, cx) {
+                        window.remove_window();
+                    }
+                });
+            })
+            .detach();
+            return false;
+        }
         let mut tabs = self.tabs(cx);
         tabs.retain(|tab| !discarded.contains(tab));
         if !tabs.iter().any(|tab| tab.read(cx).is_unsaved(cx)) {

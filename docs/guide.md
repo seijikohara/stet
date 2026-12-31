@@ -469,11 +469,14 @@ Stet asks only about the documents that it cannot save by itself:
 **Don’t save** has an effect only on these documents. Stet still saves the other ones.
 If a save fails, Stet does not quit, and it shows the document with the problem.
 
+If you quit during a [replacement in the folder](#replace-text-in-the-folder) or its undo, Stet stops after the current document.
+The other documents keep their text. You cannot undo the finished part after the quit.
+
 Stet does the same if you select **Quit** in the Dock, or if you log out, restart, or shut down the Mac.
 If Stet has to ask, macOS stops the logout.
 Answer the question, and then log out again.
-macOS also stops the logout if the last save takes more than 2 seconds, for example on a slow network folder.
-Stet then quits after the save, and you can log out again.
+macOS also stops the logout if the last save or the current document of a replacement takes more than 2 seconds, for example on a slow network folder.
+Stet then quits after the end of the work, and you can log out again.
 
 ## Change the settings
 
