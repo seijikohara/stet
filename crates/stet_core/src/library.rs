@@ -16,6 +16,9 @@
 //!    back.
 //! 7. Before the user replaces text in all files, call [`Index::replace`], show the lines,
 //!    and call [`FileReplacement::apply`]. The [`FileChange`] can undo the change.
+//! 8. When the user selects an encoding, call [`Library::set_encodings`], and pass its
+//!    result to [`Library::update`]. Without the encoding, the file is one of
+//!    [`Index::problems`].
 //!
 //! All paths are absolute. [`Index::root`] has no symbolic links, so its paths can
 //! differ from the path that the user chose.
@@ -73,7 +76,7 @@ pub use self::{
     change::FileChange,
     excerpt::Excerpt,
     finder::FoundFile,
-    index::{Backlink, File, FileKind, Index, Problem, TagCount},
+    index::{Backlink, Encodings, File, FileKind, Index, Problem, TagCount},
     page::{Heading, Page, PageLink, Tag, headings},
     rename::{FileEdit, PartialRename, Rename, RenameFailure, Renamed},
     replace::FileReplacement,
@@ -88,6 +91,7 @@ use crate::{Control, Error};
 #[derive(Debug)]
 pub struct Library {
     index: RwLock<Arc<Index>>,
+    encodings: RwLock<Arc<Encodings>>,
     /// Only one thread updates the index at a time.
     update: Mutex<()>,
 }
@@ -101,10 +105,40 @@ impl Library {
     /// after a cancellation. [`Index::problems`] lists the files that the operating
     /// system cannot read.
     pub fn open(path: &Path, control: &Control) -> Result<Self, Error> {
+        Self::open_as(path, Encodings::new(), control)
+    }
+
+    /// Reads a folder. `encodings` has an effect on the files whose bytes can have several
+    /// encodings, as for [`Contents::read_as`](crate::document::Contents::read_as).
+    ///
+    /// # Errors
+    ///
+    /// The errors are the same as for [`Library::open`].
+    pub fn open_as(path: &Path, encodings: Encodings, control: &Control) -> Result<Self, Error> {
         Ok(Self {
-            index: RwLock::new(Arc::new(Index::read(path, control)?)),
+            index: RwLock::new(Arc::new(Index::read(path, &encodings, control)?)),
+            encodings: RwLock::new(Arc::new(encodings)),
             update: Mutex::default(),
         })
+    }
+
+    /// Replaces the encodings of [`Library::open_as`]. Returns the files with another entry,
+    /// which the index contains in their old encoding until [`Library::update`] reads them.
+    pub fn set_encodings(&self, encodings: Encodings) -> Vec<PathBuf> {
+        let mut known = self
+            .encodings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let paths = known.keys().chain(encodings.keys());
+        let mut changed = paths
+            .filter(|path| known.get(*path) != encodings.get(*path))
+            .cloned()
+            .collect::<Vec<_>>();
+        // Two different entries for one file give its path twice.
+        changed.sort();
+        changed.dedup();
+        *known = Arc::new(encodings);
+        changed
     }
 
     /// Returns the current index.
@@ -126,7 +160,13 @@ impl Library {
     pub fn update(&self, changed: &[PathBuf], control: &Control) -> Result<bool, Error> {
         let _guard = self.update.lock().unwrap_or_else(PoisonError::into_inner);
         let old = self.index();
-        let new = old.updated(changed, control)?;
+        let encodings = Arc::clone(
+            &self
+                .encodings
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let new = old.updated(changed, &encodings, control)?;
         let is_changed = new != *old;
         if is_changed {
             *self.index.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(new);
@@ -140,6 +180,7 @@ mod tests {
     use std::{fs, os::unix::fs::symlink, thread};
 
     use super::{testing::Folder, *};
+    use crate::document::{Contents, Encoding, Format};
 
     #[test]
     fn a_reader_does_not_wait_for_an_update() {
@@ -264,6 +305,70 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert!(folder.update(&library, &["a.md"]));
         assert_eq!(library.index().files(), []);
+    }
+
+    /// The bytes are also valid in Shift_JIS and in EUC-JP.
+    const ROMANIAN: &str = "job: roșii [b](b.md)";
+
+    fn known(path: PathBuf, encoding: Encoding) -> Encodings {
+        Encodings::from([(path, encoding)])
+    }
+
+    #[test]
+    fn a_selected_encoding_adds_the_file_to_the_index() {
+        let folder = Folder::new(&[("a.md", ROMANIAN), ("b.md", "")]);
+        let library = folder.open();
+        let problems = library.index().problems().to_vec();
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].is_uncertain);
+
+        let path = folder.path("a.md");
+        let changed = library.set_encodings(known(path.clone(), Encoding::Utf8));
+        assert_eq!(changed, std::slice::from_ref(&path));
+        assert!(library.update(&changed, &Control::default()).unwrap());
+        let index = library.index();
+        assert_eq!(index.problems(), []);
+        assert_eq!(
+            index.file(&path).unwrap().page.as_ref().unwrap().text,
+            ROMANIAN
+        );
+        // The same selection needs no work.
+        let changed = library.set_encodings(known(path.clone(), Encoding::Utf8));
+        assert!(changed.is_empty());
+        // Another update keeps the selection.
+        folder.write("a.md", &format!("{ROMANIAN}!"));
+        assert!(folder.update(&library, &["a.md"]));
+        assert_eq!(library.index().problems(), []);
+
+        let encodings = known(path.clone(), Encoding::Utf8);
+        let opened = Library::open_as(&folder.path(""), encodings, &Control::default()).unwrap();
+        assert_eq!(*opened.index(), *library.index());
+        let changed = library.set_encodings(Encodings::new());
+        assert_eq!(changed, [path]);
+        assert!(library.update(&changed, &Control::default()).unwrap());
+        assert_eq!(library.index().problems(), problems);
+    }
+
+    #[test]
+    fn a_selected_encoding_has_no_effect_on_bytes_of_another_encoding() {
+        let folder = Folder::new(&[("a.md", ROMANIAN)]);
+        let path = folder.path("a.md");
+        let encodings = known(path.clone(), Encoding::Utf8);
+        let library = Library::open_as(&folder.path(""), encodings, &Control::default()).unwrap();
+        // Another application writes `これはメモです。` in Shift_JIS.
+        let format = Format {
+            encoding: Encoding::ShiftJis,
+            ..Format::default()
+        };
+        let bytes = Contents::new("これはメモです。", format)
+            .to_bytes()
+            .unwrap();
+        fs::write(&path, bytes).unwrap();
+        assert!(folder.update(&library, &["a.md"]));
+        let index = library.index();
+        let file = index.file(&path).unwrap();
+        assert_eq!(file.encoding, Encoding::ShiftJis);
+        assert_eq!(file.page.as_ref().unwrap().text, "これはメモです。");
     }
 
     #[test]

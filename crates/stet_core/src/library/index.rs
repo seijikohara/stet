@@ -102,6 +102,8 @@ pub struct Problem {
     pub path: Arc<Path>,
     /// The explanation for the user.
     pub message: String,
+    /// Whether the bytes of the file do not decide its encoding.
+    pub is_uncertain: bool,
 }
 
 /// A link to a page from another page.
@@ -123,6 +125,10 @@ pub struct TagCount {
     /// The number of files with the tag.
     pub files: usize,
 }
+
+/// The encodings that the application knows for some files. The bytes of a file do not
+/// always decide its encoding.
+pub type Encodings = HashMap<PathBuf, Encoding>;
 
 /// The files of a folder at one time.
 ///
@@ -190,7 +196,11 @@ impl PartialEq for Index {
 }
 
 impl Index {
-    pub(super) fn read(path: &Path, control: &Control) -> Result<Self, Error> {
+    pub(super) fn read(
+        path: &Path,
+        encodings: &Encodings,
+        control: &Control,
+    ) -> Result<Self, Error> {
         let path = path
             .canonicalize()
             .map_err(|source| scan::read_error(path, source))?;
@@ -212,11 +222,17 @@ impl Index {
             problems: Vec::new(),
             names: Arc::default(),
         };
-        index.updated(std::slice::from_ref(&path), control)
+        index.updated(std::slice::from_ref(&path), encodings, control)
     }
 
-    /// Returns the index after changes of the files.
-    pub(super) fn updated(&self, changed: &[PathBuf], control: &Control) -> Result<Self, Error> {
+    /// Returns the index after changes of the files. An entry of `encodings` has an effect
+    /// on the text of a file when the function reads the file again.
+    pub(super) fn updated(
+        &self,
+        changed: &[PathBuf],
+        encodings: &Encodings,
+        control: &Control,
+    ) -> Result<Self, Error> {
         let mut changed = changed
             .iter()
             .filter_map(|path| self.affected(path))
@@ -245,7 +261,7 @@ impl Index {
         let read = parallel::map(&found, control, |found| {
             // The time of the file can have too little precision for two fast changes.
             let is_exact = changed.contains(&found.path);
-            self.read_file(found, is_exact)
+            self.read_file(found, encodings.get(&found.path).copied(), is_exact)
         })?;
 
         let mut files = self.files.clone();
@@ -299,7 +315,12 @@ impl Index {
         files.collect()
     }
 
-    fn read_file(&self, found: &Found, is_changed: bool) -> (File, Option<Problem>) {
+    fn read_file(
+        &self,
+        found: &Found,
+        known: Option<Encoding>,
+        is_changed: bool,
+    ) -> (File, Option<Problem>) {
         let kind = FileKind::of(&found.path);
         let mut file = File {
             path: found.path.as_path().into(),
@@ -329,7 +350,7 @@ impl Index {
             file.encoding = old.encoding;
             return (file, None);
         }
-        match Contents::read(&found.path) {
+        match Contents::read_as(&found.path, known) {
             Ok(contents) => {
                 file.encoding = contents.format.encoding;
                 file.page = Some(match old {
@@ -345,6 +366,7 @@ impl Index {
                 let problem = Problem {
                     path: Arc::clone(&file.path),
                     message: error.to_string(),
+                    is_uncertain: matches!(error, Error::UncertainEncoding(_)),
                 };
                 (file, Some(problem))
             }
