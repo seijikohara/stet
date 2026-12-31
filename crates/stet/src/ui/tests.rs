@@ -323,6 +323,24 @@ fn the_menus_and_the_palette_change_the_text(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn one_undo_restores_the_deleted_rows(cx: &mut TestAppContext) {
+    const TABLE: &str = "| a | b |\n|---|---|\n| c | d |\n| e | f |\n| g | h |\n";
+    let mut scene = Scene::new(cx, &[("a.md", TABLE)]);
+    scene.open("a.md", "c |");
+    scene.press("shift-down ctrl-cmd-backspace");
+    assert_eq!(scene.text(), "| a | b |\n|---|---|\n| g | h |\n");
+    assert_eq!(scene.read("a.md"), scene.text());
+    scene.dispatch(input::Undo);
+    assert_eq!(scene.text(), TABLE);
+    // The column of the insertion point disappears, and the other selected one stays.
+    scene.open("a.md", "c |");
+    scene.press("shift-alt-right shift-alt-right ctrl-shift-cmd-backspace");
+    assert_eq!(scene.text(), "| a |\n|---|\n| c |\n| e |\n| g |\n");
+    scene.dispatch(input::Undo);
+    assert_eq!(scene.text(), TABLE);
+}
+
+#[gpui_kit::test]
 fn stet_keeps_the_text_after_changes_around_it(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("a.md", REVIEWED)]);
     let kept = |scene: &mut Scene<'_>| {

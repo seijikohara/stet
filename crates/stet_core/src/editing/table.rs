@@ -44,28 +44,34 @@ struct Line {
     cells: Vec<Range<usize>>,
 }
 
-/// The table at the insertion point.
+/// The table at a position.
 #[derive(Debug)]
 struct TablePlace<'a> {
     placed: Placed<'a>,
     table: &'a Table,
     lines: Vec<Line>,
-    /// The line and the column of the insertion point.
+    /// The line and the column of the position.
     line: usize,
     column: usize,
+    /// Whether the cell at the position has no column, because the header has fewer cells.
+    is_extra: bool,
 }
 
 impl<'a> TablePlace<'a> {
+    /// Returns the table at the insertion point.
     fn new(document: &Document, markdown: &'a Markdown) -> Option<Self> {
-        let head = document.selection().head;
-        let placed = placed(markdown, markdown.block_at(head));
+        Self::at(document.selection().head, markdown)
+    }
+
+    fn at(position: usize, markdown: &'a Markdown) -> Option<Self> {
+        let placed = placed(markdown, markdown.block_at(position));
         let BlockKind::Table(table) = &placed.block.kind else {
             return None;
         };
         let source = &placed.block.source;
-        let caret = head - placed.start;
+        let position = position - placed.start;
         let ranges = placed.block.lines();
-        let line = ranges.iter().rposition(|line| line.start <= caret)?;
+        let line = ranges.iter().rposition(|line| line.start <= position)?;
         let lines = ranges
             .into_iter()
             .enumerate()
@@ -82,18 +88,16 @@ impl<'a> TablePlace<'a> {
                 }
             })
             .collect::<Vec<_>>();
-        let column = lines[line]
-            .cells
-            .iter()
-            .rposition(|cell| cell.start <= caret)
-            .unwrap_or(0)
-            .min(table.alignments.len().saturating_sub(1));
+        let mut cells = lines[line].cells.iter();
+        let cell = cells.rposition(|cell| cell.start <= position).unwrap_or(0);
+        let column = cell.min(table.alignments.len().saturating_sub(1));
         Some(Self {
             placed,
             table,
             lines,
             line,
             column,
+            is_extra: cell > column,
         })
     }
 
@@ -212,27 +216,47 @@ pub fn insert_column(document: &Document, markdown: &Markdown, side: Side) -> Op
     })
 }
 
-/// Deletes the row at the insertion point, and moves the insertion point to the next row.
-/// The user cannot delete the header, because a table needs it.
+/// Deletes the rows that the selection touches, or the row at the insertion point. The
+/// insertion point moves to the next row.
+///
+/// The header stays, because a table needs it.
 pub fn delete_row(document: &Document, markdown: &Markdown) -> Option<Edit> {
-    let place = TablePlace::new(document, markdown)?;
-    if place.line <= DELIMITER_LINE {
+    let selection = document.selection().range();
+    // A selection of a complete line ends at the start of the next one, which it does not
+    // touch.
+    let last = if selection.is_empty() {
+        selection.end
+    } else {
+        document.text().floor_char_boundary(selection.end - 1)
+    };
+    // The selection can start or end outside the table.
+    let place = [document.selection().head.min(last), selection.start, last]
+        .into_iter()
+        .find_map(|position| TablePlace::at(position, markdown))?;
+    let line_at = |position: usize| {
+        let lines = place.placed.block.lines();
+        let position = position.saturating_sub(place.placed.start);
+        lines.iter().rposition(|line| line.start <= position)
+    };
+    let first = line_at(selection.start)?.max(DELIMITER_LINE + 1);
+    let last = line_at(last)?;
+    if last < first {
         return None;
     }
     let source = place.source();
-    let line_start = text::line_start(source, place.lines[place.line].range.start);
-    let line_end = text::line_end(source, line_start);
+    let start = text::line_start(source, place.lines[first].range.start);
+    let end = text::line_end(source, place.lines[last].range.start);
     // The last line of a document can have no line break after it.
-    let range = if line_end < source.len() {
-        line_start..line_end + 1
+    let range = if end < source.len() {
+        start..end + 1
     } else {
-        line_start - 1..line_end
+        start - 1..end
     };
-    let above = match place.line - 1 {
+    let above = match first - 1 {
         DELIMITER_LINE => 0,
         line => line,
     };
-    let line = place.lines.get(place.line + 1);
+    let line = place.lines.get(last + 1);
     let caret = place.caret_in(line.unwrap_or(&place.lines[above]), place.column);
     let replacements = vec![Replacement::new(place.placed.absolute(&range), "")];
     Some(Edit {
@@ -243,10 +267,12 @@ pub fn delete_row(document: &Document, markdown: &Markdown) -> Option<Edit> {
 
 /// Deletes the column at the insertion point, and moves the insertion point to the next
 /// column. The user cannot delete the only column.
+///
+/// The function returns `None` in a cell without a column. The other rows have no such cell.
 pub fn delete_column(document: &Document, markdown: &Markdown) -> Option<Edit> {
     let place = TablePlace::new(document, markdown)?;
     let columns = place.table.alignments.len();
-    if columns < 2 {
+    if columns < 2 || place.is_extra {
         return None;
     }
     let replacements = place.lines.iter().filter_map(|line| {
@@ -484,6 +510,42 @@ mod tests {
         assert_eq!(without_row("| a¦ |\n|---|\n| b |"), "none");
         assert_eq!(without_row("| a |\n|-¦--|\n| b |"), "none");
         assert_eq!(without_row("a¦"), "none");
+    }
+
+    #[test]
+    fn deletes_the_selected_rows() {
+        let table = |rows: &str| format!("| a | b |\n|---|---|\n{rows}");
+        for (rows, expected) in [
+            (
+                "| c¦ | d |\n| e | f |\n| g ¦| h |\n| i | j |\n",
+                "| ¦i | j |\n",
+            ),
+            ("| c | d |\n| e¦ | f |\n| g ¦| h |", "| ¦c | d |"),
+            // The selection contains no character of the last row.
+            ("¦| c | d |\n¦| e | f |\n", "| e | ¦f |\n"),
+        ] {
+            assert_eq!(without_row(&table(rows)), table(expected), "{rows}");
+        }
+        // The header stays.
+        assert_eq!(
+            without_row("| ¦a | b |\n|---|---|\n| c | d¦ |\n| e | f |\n"),
+            "| a | b |\n|---|---|\n| e | ¦f |\n"
+        );
+        assert_eq!(without_row("| ¦a |\n|--¦-|\n| b |"), "none");
+        assert_eq!(
+            without_row("| a |\n|---|\n¦| b |\n¦\nText."),
+            "| ¦a |\n|---|\n\nText."
+        );
+        assert_eq!(
+            without_row("Te¦xt.\n\n| a |\n|---|\n| b¦ |"),
+            "Text.\n\n| ¦a |\n|---|"
+        );
+    }
+
+    #[test]
+    fn keeps_the_columns_beside_a_cell_without_a_header() {
+        assert_eq!(without_column("|a|b|\n|-|-|\n|1|2|3¦|"), "none");
+        assert_eq!(without_column("|a|b|\n|-|-|\n|1|2¦|3|"), "|a|\n|-|\n|¦1|3|");
     }
 
     #[test]

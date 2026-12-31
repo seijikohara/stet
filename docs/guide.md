@@ -99,13 +99,14 @@ Click a table to edit it:
 | Add a row below | <kbd>Return</kbd> or <kbd>⌃⌘↓</kbd> |
 | Add a row above | <kbd>⌃⌘↑</kbd> |
 | Add a column before or after | <kbd>⌃⌘←</kbd>, <kbd>⌃⌘→</kbd> |
-| Delete the row | <kbd>⌃⌘⌫</kbd> |
-| Delete the column | <kbd>⌃⇧⌘⌫</kbd> |
+| Delete the row, or all rows that the selection touches | <kbd>⌃⌘⌫</kbd> |
+| Delete the column at the insertion point | <kbd>⌃⇧⌘⌫</kbd> |
 
 **Format** > **Align Table Columns** adds spaces to the source, so that its columns are straight in every editor.
 It counts a Japanese character as two Latin letters. Stet never aligns a table without this command.
 
 A table needs a header and one column. The commands do not delete the header row or the only column.
+If a row has more cells than the header, the extra cells have no column. **Delete Column** does nothing in an extra cell.
 
 ### Add images and code
 
@@ -615,7 +616,7 @@ Press <kbd>⌘K</kbd> to search the commands.
 | Indent, outdent | <kbd>⌘]</kbd>, <kbd>⌘[</kbd> |
 | Insert a row above or below | <kbd>⌃⌘↑</kbd>, <kbd>⌃⌘↓</kbd> |
 | Insert a column before or after | <kbd>⌃⌘←</kbd>, <kbd>⌃⌘→</kbd> |
-| Delete a table row, a table column | <kbd>⌃⌘⌫</kbd>, <kbd>⌃⇧⌘⌫</kbd> |
+| Delete the selected table rows, a table column | <kbd>⌃⌘⌫</kbd>, <kbd>⌃⇧⌘⌫</kbd> |
 | New line without a new item | <kbd>⇧Return</kbd> |
 | Move by a word, by a paragraph | <kbd>⌥←</kbd> <kbd>⌥→</kbd>, <kbd>⌥↑</kbd> <kbd>⌥↓</kbd> |
 | Move to the start or the end of the line | <kbd>⌘←</kbd>, <kbd>⌘→</kbd> |
