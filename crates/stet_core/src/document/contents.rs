@@ -24,6 +24,9 @@ pub const TEMPORARY_PREFIX: &str = ".stet-";
 /// The permissions of a new file before the process applies its `umask`.
 const NEW_FILE_MODE: u32 = 0o666;
 
+/// The reason for a save that stopped before it replaced the file.
+const CHANGED_DURING_SAVE: &str = "another application changed the file";
+
 /// The commands of macOS that remove the locks and the access control list of a file.
 const UNLOCK: [(&str, &str); 2] = [
     ("/usr/bin/chflags", "nouchg,nouappnd"),
@@ -159,12 +162,23 @@ impl Contents {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::ChangedOnDisk`] when the file differs from `expected`,
+    /// Returns [`Error::ChangedOnDisk`] when the file differs from `expected` before the
+    /// function writes, or directly before it replaces the file. Returns
     /// [`Error::Unencodable`] when the encoding does not have a character, and
     /// [`Error::Write`] when the operating system cannot write the file. The file stays as
     /// it was. The error is [`Error::Leftover`] when the function also cannot delete its
     /// temporary file.
     pub fn write(&self, path: &Path, expected: Option<&Self>) -> Result<(), Error> {
+        self.write_with(path, expected, fill)
+    }
+
+    /// Replaces a file as [`Contents::write`] does. `fill` writes the temporary file.
+    fn write_with(
+        &self,
+        path: &Path,
+        expected: Option<&Self>,
+        fill: impl FnOnce(&Path, &[u8], Option<&Path>) -> io::Result<()>,
+    ) -> Result<(), Error> {
         let failed = |source| Error::Write {
             path: path.to_owned(),
             source,
@@ -174,22 +188,41 @@ impl Contents {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(failed(error)),
         };
-        if let (Some(target), Some(expected)) = (&target, expected)
-            && fs::read(target).map_err(failed)? != expected.bytes_for(path)?
-        {
+        let destination = target.as_deref().unwrap_or(path);
+        let expected = expected.map(|expected| expected.bytes_for(path));
+        let expected = expected.transpose()?;
+        let is_changed = || {
+            let Some(expected) = &expected else {
+                return Ok(false);
+            };
+            match fs::read(destination) {
+                Ok(bytes) => Ok(bytes != *expected),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(target.is_some()),
+                Err(error) => Err(error),
+            }
+        };
+        if is_changed().map_err(failed)? {
             return Err(Error::ChangedOnDisk(path.to_owned()));
         }
         let bytes = self.bytes_for(path)?;
         if let Some(target) = &target {
             check_writable(target).map_err(failed)?;
         }
-        let destination = target.as_deref().unwrap_or(path);
         let temporary = temporary_file(destination).map_err(failed)?;
-        let (source, temporary) = match fill(&temporary, &bytes, target.as_deref()) {
-            Ok(()) => match temporary.persist(destination) {
+        // Another application can write the file while the disk stores the new bytes.
+        let filled = fill(&temporary, &bytes, target.as_deref());
+        let (source, temporary) = match filled.and_then(|()| is_changed()) {
+            Ok(false) => match temporary.persist(destination) {
                 Ok(()) => return Ok(()),
                 Err(error) => (error.error, error.path),
             },
+            Ok(true) => {
+                let source = io::Error::other(CHANGED_DURING_SAVE);
+                return Err(match clean_up(path, source, temporary) {
+                    Error::Write { path, .. } => Error::ChangedOnDisk(path),
+                    error => error,
+                });
+            }
             Err(source) => (source, temporary),
         };
         Err(clean_up(path, source, temporary))
@@ -423,6 +456,51 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"theirs");
         contents("ours").write(&path, None).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"ours");
+    }
+
+    #[test]
+    fn a_change_during_the_save_stays() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.md");
+        let (base, ours) = (contents("base"), contents("ours"));
+        let names = || {
+            let files = fs::read_dir(folder.path()).unwrap();
+            files
+                .map(|file| file.unwrap().file_name())
+                .collect::<Vec<_>>()
+        };
+        // Another application writes the file, or it creates the file.
+        for exists in [true, false] {
+            if exists {
+                fs::write(&path, "base").unwrap();
+            }
+            let result = ours.write_with(&path, Some(&base), |temporary, bytes, target| {
+                fill(temporary, bytes, target)?;
+                fs::write(&path, "theirs")
+            });
+            assert!(matches!(result, Err(Error::ChangedOnDisk(_))), "{exists}");
+            assert_eq!(fs::read(&path).unwrap(), b"theirs");
+            assert_eq!(names(), ["a.md"]);
+            fs::remove_file(&path).unwrap();
+        }
+        // Another application deletes the file.
+        fs::write(&path, "base").unwrap();
+        let result = ours.write_with(&path, Some(&base), |temporary, bytes, target| {
+            fill(temporary, bytes, target)?;
+            fs::remove_file(&path)
+        });
+        assert!(matches!(result, Err(Error::ChangedOnDisk(_))));
+        assert!(names().is_empty());
+        // Without another application, the save is complete.
+        ours.write_with(&path, Some(&base), fill).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"ours");
+        // Without an expected text, the user agreed to replace the file.
+        let result = base.write_with(&path, None, |temporary, bytes, target| {
+            fill(temporary, bytes, target)?;
+            fs::write(&path, "theirs")
+        });
+        result.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"base");
     }
 
     #[test]
