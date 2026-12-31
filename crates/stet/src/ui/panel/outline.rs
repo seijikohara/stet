@@ -15,7 +15,7 @@ use crate::{
     model::{Workspace, workspace::Target},
     theme::BODY,
     ui::{
-        elements::Placeholder,
+        elements::empty,
         list::{self, ListState, Rows},
     },
 };
@@ -136,10 +136,12 @@ impl Rows for Outline {
 impl Render for Outline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.len(cx) == 0 {
-            return Placeholder::new(IconName::Heading, "No headings")
-                .explanation("Start a line with # to add a heading.")
-                .render(cx)
-                .into_any_element();
+            return empty(
+                IconName::Heading,
+                "No headings",
+                "Start a line with # to add a heading.",
+            )
+            .into_any_element();
         }
         v_flex()
             .size_full()

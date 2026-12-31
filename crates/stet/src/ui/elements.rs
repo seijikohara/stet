@@ -1,29 +1,25 @@
 //! Small elements that several parts of the window share.
 
-use std::{ops::Range, rc::Rc};
+use std::ops::Range;
 
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Entity, FocusHandle, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _,
-    Window,
+    App, Div, ElementId, Entity, HighlightStyle, InteractiveElement, ParentElement as _, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
+        empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
         h_flex,
         input::InputState,
         spinner::Spinner,
-        v_flex,
+        tab::{Tab, TabBar},
     },
-    div,
-    prelude::FluentBuilder as _,
-    px, relative,
+    div, px,
 };
 
 use stet_core::library::Excerpt;
 
 use crate::{
-    actions::{CHOICE_CONTEXT, SelectNext, SelectPrevious},
     assets::IconName,
     theme::{BODY, CAPTION, TITLE},
 };
@@ -46,73 +42,23 @@ pub fn quiet_icon(icon: IconName, cx: &App) -> Icon {
         .text_color(cx.theme().muted_foreground)
 }
 
-/// Shows an explanation in the middle of a page without content.
-pub struct Placeholder {
+/// Explains in the middle of a page why the page has no content, or what the user can do.
+pub fn empty(
     icon: IconName,
-    title: SharedString,
-    explanation: Option<SharedString>,
-    actions: Vec<AnyElement>,
-}
-
-impl Placeholder {
-    pub fn new(icon: IconName, title: impl Into<SharedString>) -> Self {
-        Self {
-            icon,
-            title: title.into(),
-            explanation: None,
-            actions: Vec::new(),
-        }
-    }
-
-    /// Explains why the page is empty, or what the user can do.
-    pub fn explanation(mut self, text: impl Into<SharedString>) -> Self {
-        self.explanation = Some(text.into());
-        self
-    }
-
-    /// Adds a button.
-    pub fn action(mut self, button: impl IntoElement) -> Self {
-        self.actions.push(button.into_any_element());
-        self
-    }
-
-    pub fn render(self, cx: &App) -> Div {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_6()
-            .child(
-                Icon::new(self.icon)
-                    .size_8()
-                    .text_color(cx.theme().muted_foreground.opacity(0.6)),
-            )
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(TITLE)
-                            .font_semibold()
-                            .text_center()
-                            .child(self.title),
-                    )
-                    .children(self.explanation.map(|text| {
-                        div()
-                            .max_w(px(EXPLANATION_WIDTH))
-                            .text_size(BODY)
-                            .line_height(relative(1.5))
-                            .text_center()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(text)
-                    })),
-            )
-            .when(!self.actions.is_empty(), |this| {
-                this.child(h_flex().gap_2().pt_1().children(self.actions))
-            })
-    }
+    title: impl Into<SharedString>,
+    explanation: impl Into<SharedString>,
+) -> Empty {
+    let media = EmptyMedia::new()
+        .with_variant(EmptyMediaVariant::Icon)
+        .child(Icon::new(icon));
+    let (title, explanation) = (title.into(), explanation.into());
+    Empty::new().size_full().header(
+        EmptyHeader::new()
+            .max_w(px(EXPLANATION_WIDTH))
+            .media(media)
+            .title(EmptyTitle::new().text_size(TITLE).child(title))
+            .description(EmptyDescription::new().text_size(BODY).child(explanation)),
+    )
 }
 
 /// Shows that a page reads its content.
@@ -126,22 +72,6 @@ pub fn reading(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
         .child(Spinner::new().small())
         .child(text.into())
-}
-
-/// Shows an important state above the content of a page.
-pub fn banner(icon: IconName, color: Hsla, content: impl IntoElement, cx: &App) -> Div {
-    h_flex()
-        .flex_none()
-        .min_h_10()
-        .gap_2()
-        .px_4()
-        .py_1p5()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .bg(color.opacity(0.08))
-        .text_size(BODY)
-        .child(Icon::new(icon).small().text_color(color))
-        .child(content)
 }
 
 /// Returns a button with only an icon. The tooltip and VoiceOver use `label`.
@@ -159,116 +89,38 @@ pub fn icon_button(
         .tooltip(label)
 }
 
-/// Returns the focus of a group of choices. The Tab key moves the keyboard to the group, and
-/// the arrow keys to its choices.
-pub fn choice_focus(cx: &App) -> FocusHandle {
-    cx.focus_handle().tab_stop(true)
-}
-
-/// Adds the keyboard to a group of choices. An arrow key selects the choice beside the
-/// selected one, and the group keeps the keyboard.
-pub fn with_arrow_keys<T, F>(
-    group: Stateful<Div>,
-    focus: &FocusHandle,
-    choices: Vec<T>,
-    selected: T,
-    on_select: F,
-) -> impl IntoElement + use<T, F>
-where
-    T: Copy + PartialEq + 'static,
-    F: Fn(T, &mut Window, &mut App) + 'static,
-{
-    let focus_after = focus.clone();
-    let step = Rc::new(move |distance: isize, window: &mut Window, cx: &mut App| {
-        let current = choices.iter().position(|choice| *choice == selected);
-        let next = current.map_or(Some(0), |current| current.checked_add_signed(distance));
-        if let Some(choice) = next.and_then(|next| choices.get(next)) {
-            on_select(*choice, window, cx);
-            // A new page can take the keyboard.
-            focus_after.focus(window, cx);
-        }
-    });
-    let step_back = Rc::clone(&step);
-    group
-        .test_support()
-        .key_context(CHOICE_CONTEXT)
-        .track_focus(focus)
-        // A click does not take the keyboard from the document.
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .on_action(move |_: &SelectNext, window, cx| step(1, window, cx))
-        .on_action(move |_: &SelectPrevious, window, cx| step_back(-1, window, cx))
-}
-
-/// Shows the names of some views above the selected one. A red line marks the selected
-/// name.
-pub fn tab_strip<T: Copy + PartialEq + 'static, F>(
+/// Shows the names of some pages above the selected one.
+pub fn page_tabs<T: Copy + PartialEq + 'static>(
     label: &'static str,
-    tabs: &[(T, &'static str)],
+    pages: &[(T, &'static str)],
     selected: T,
-    focus: &FocusHandle,
-    on_select: F,
-    window: &Window,
-    cx: &App,
-) -> impl IntoElement + use<T, F>
-where
-    F: Fn(T, &mut Window, &mut App) + Clone + 'static,
-{
-    let theme = cx.theme();
-    let has_focus = focus.is_focused(window);
-    let choices = tabs.iter().map(|(tab, _)| *tab).collect();
-    let on_key = on_select.clone();
-    let tabs = tabs.iter().map(|&(tab, name)| {
-        let is_selected = tab == selected;
-        let on_select = on_select.clone();
-        v_flex()
-            .id(name)
-            .test_support()
-            .role(Role::Tab)
-            .aria_label(name)
-            .aria_selected(is_selected)
-            .h_7()
-            .px_2()
-            .justify_center()
-            .relative()
-            .rounded(theme.radius)
-            .text_size(BODY)
-            .cursor_default()
-            .text_color(if is_selected {
-                theme.foreground
-            } else {
-                theme.muted_foreground
-            })
-            .when(is_selected, |this| this.font_medium())
-            .when(!is_selected, |this| {
-                this.hover(|this| this.text_color(theme.foreground))
-            })
-            .child(name)
-            .when(is_selected, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_2()
-                        .right_2()
-                        .h(px(2.))
-                        .rounded_full()
-                        .bg(crate::theme::mark(cx)),
-                )
-            })
-            .when(is_selected && has_focus, |this| {
-                let ring = div().absolute().inset_0().rounded(theme.radius);
-                this.child(ring.border_1().border_color(theme.ring))
-            })
-            .on_click(move |_, window, cx| on_select(tab, window, cx))
-    });
-    let strip = h_flex()
+    on_select: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let choices: Vec<T> = pages.iter().map(|(page, _)| *page).collect();
+    let tabs = pages.iter().map(|(_, name)| Tab::new().label(*name));
+    let bar = TabBar::new("pages")
+        .underline()
+        .small()
+        .children(tabs)
+        .on_click(move |index, window, cx| {
+            if let Some(page) = choices.get(*index) {
+                on_select(*page, window, cx);
+            }
+        });
+    let position = pages.iter().position(|(page, _)| *page == selected);
+    keep_keyboard(div())
         .id(label)
-        .role(Role::TabList)
+        .role(Role::Group)
         .aria_label(label)
-        .flex_none()
-        .gap_1()
-        .children(tabs);
-    with_arrow_keys(strip, focus, choices, selected, on_key)
+        .w_full()
+        .child(bar.selected_index(position.unwrap_or_default()))
+}
+
+/// Keeps the keyboard in the document when the user clicks a tab inside the element.
+///
+/// A tab of GPUI Kit takes the keyboard from the text, unless a parent handles the press.
+pub fn keep_keyboard<E: InteractiveElement>(element: E) -> E {
+    element.capture_any_mouse_down(|_, window, _| window.prevent_default())
 }
 
 /// Moves the keyboard to a field, and selects a part of its text.

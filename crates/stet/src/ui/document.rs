@@ -1,12 +1,16 @@
 //! The part of the window with the open document.
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement as _, Pixels, Render, Role, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, canvas,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, Focusable as _,
+    InteractiveElement, IntoElement, MouseButton, ParentElement as _, Pixels, Render, Role,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    Window, canvas,
     component::{
-        ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, input,
-        menu::{ContextMenuExt as _, PopupMenuItem},
+        self, ActiveTheme as _, Selectable as _, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        h_flex, input,
+        menu::PopupMenuItem,
+        tab::TabBar,
         v_flex,
     },
     div,
@@ -18,7 +22,7 @@ use stet_editor::{Command, Run};
 
 use super::{
     card,
-    elements::icon_button,
+    elements::{icon_button, keep_keyboard},
     find::{Closed, FindBar},
     margin, state_band, status_bar, welcome,
 };
@@ -30,11 +34,9 @@ use crate::{
     assets::IconName,
     model::{Tab, Workspace, WorkspaceEvent},
     settings::Settings,
-    theme::BODY,
 };
 
 const TAB_WIDTH: f32 = 200.;
-const TAB_BAR_HEIGHT: f32 = 36.;
 
 /// The tabs, the text, and the margin.
 pub struct DocumentPane {
@@ -42,6 +44,8 @@ pub struct DocumentPane {
     find: Option<(Entity<FindBar>, Subscription)>,
     /// The search before. A new search starts with the same text.
     query: SearchQuery,
+    /// The part of the tabs that the window shows.
+    tabs: ScrollHandle,
     /// The area of the editor, which the margin needs for the places of the marks.
     area: Bounds<Pixels>,
     _subscriptions: [Subscription; 2],
@@ -51,8 +55,10 @@ impl DocumentPane {
     pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = [
             cx.subscribe_in(&workspace, window, |this, _, event, _, cx| {
-                if *event == WorkspaceEvent::Activated {
+                if matches!(event, WorkspaceEvent::Activated | WorkspaceEvent::Trashed) {
                     this.close_find(cx);
+                    let active = this.workspace.read(cx).active_index();
+                    this.tabs.scroll_to_item(active);
                 }
                 cx.notify();
             }),
@@ -62,6 +68,7 @@ impl DocumentPane {
             workspace,
             find: None,
             query: SearchQuery::default(),
+            tabs: ScrollHandle::new(),
             area: Bounds::default(),
             _subscriptions: subscriptions,
         }
@@ -199,94 +206,34 @@ impl DocumentPane {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let workspace = self.workspace.read(cx);
         let active = workspace.active_index();
-        let tabs: Vec<AnyElement> = workspace
-            .tabs()
-            .cloned()
-            .collect::<Vec<_>>()
+        let count = workspace.tabs().len();
+        let tabs: Vec<_> = workspace.tabs().cloned().enumerate().collect();
+        let tabs: Vec<_> = tabs
             .into_iter()
-            .enumerate()
-            .map(|(index, tab)| self.render_tab(index, index == active, &tab, cx))
+            .map(|(index, tab)| Self::render_tab(index, &tab, cx))
             .collect();
-        h_flex()
-            .id("tabs")
-            .role(Role::TabList)
-            .aria_label("Open documents")
-            .flex_none()
-            .w_full()
-            .h(px(TAB_BAR_HEIGHT))
-            .px_3()
-            .gap_1()
-            .overflow_x_scroll()
+        let pane = cx.entity().downgrade();
+        let bar = TabBar::new("tabs")
             .children(tabs)
-    }
-
-    fn render_tab(
-        &self,
-        index: usize,
-        is_active: bool,
-        tab: &Entity<Tab>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (name, is_modified) = {
-            let tab = tab.read(cx);
-            (tab.name(), tab.is_modified(cx))
-        };
-        let theme = cx.theme();
-        let count = self.workspace.read(cx).tabs().len();
-        let shell = cx.entity().downgrade();
-        h_flex()
-            .id(("tab", index))
-            .test_support()
-            .group("tab")
-            .role(Role::Tab)
-            .aria_label(name.clone())
-            .aria_selected(is_active)
-            .flex_shrink_1()
-            .min_w_20()
-            .max_w(px(TAB_WIDTH))
-            .h_7()
-            .pl_3()
-            .pr_1()
-            .gap_1()
-            .rounded(theme.radius)
-            .text_size(BODY)
-            .cursor_default()
-            .map(|this| {
-                if is_active {
-                    this.bg(theme.muted).font_medium()
-                } else {
-                    this.text_color(theme.muted_foreground)
-                        .hover(|this| this.bg(theme.list_hover))
+            .selected_index(active)
+            .max_width(px(TAB_WIDTH))
+            .track_scroll(&self.tabs)
+            .on_click(cx.listener(|this, index, _, cx| {
+                this.workspace
+                    .update(cx, |workspace, cx| workspace.activate(*index, cx));
+            }))
+            .on_reorder({
+                let workspace = self.workspace.clone();
+                move |from, to, _, cx| {
+                    workspace.update(cx, |workspace, cx| workspace.move_tab(from, to, cx));
                 }
             })
-            .child(div().min_w_0().truncate().child(name.clone()))
-            .when(is_modified, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .size_1p5()
-                        .rounded_full()
-                        .bg(theme.muted_foreground),
-                )
-            })
-            .child(
-                icon_button(("close-tab", index), IconName::X, format!("Close {name}"))
-                    .xsmall()
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(CloseTabRequest(index));
-                    })),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.workspace
-                    .update(cx, |workspace, cx| workspace.activate(index, cx));
-            }))
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |index, menu, _, _| {
                 let close = |indices: Vec<usize>| {
-                    let shell = shell.clone();
-                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                    let pane = pane.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                         // The window can be closed.
-                        let _ = shell.update(cx, |_, cx| {
+                        let _ = pane.update(cx, |_, cx| {
                             // The positions of the later documents stay correct.
                             for index in indices.iter().rev() {
                                 cx.emit(CloseTabRequest(*index));
@@ -297,8 +244,58 @@ impl DocumentPane {
                 let others = (0..count).filter(|other| *other != index).collect();
                 menu.item(PopupMenuItem::new("Close").on_click(close(vec![index])))
                     .item(PopupMenuItem::new("Close Others").on_click(close(others)))
+            });
+        keep_keyboard(div())
+            .id("documents")
+            .test_support()
+            .role(Role::Group)
+            .aria_label("Open documents")
+            .flex_none()
+            .w_full()
+            .child(bar)
+    }
+
+    fn render_tab(index: usize, tab: &Entity<Tab>, cx: &mut Context<Self>) -> component::tab::Tab {
+        let tab = tab.read(cx);
+        let (name, is_modified) = (tab.name(), tab.is_modified(cx));
+        let label = if is_modified {
+            format!("{name}, not saved").into()
+        } else {
+            name.clone()
+        };
+        let close = icon_button(("close-tab", index), IconName::X, format!("Close {name}"))
+            .xsmall()
+            // The tabs are one stop of the Tab key. The CloseTab command closes the open
+            // document with the keyboard. VoiceOver finds the button as a part of the tab.
+            .tab_stop(false)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(CloseTabRequest(index))));
+        let end = h_flex()
+            .flex_none()
+            .pr_1()
+            .gap_1()
+            .when(is_modified, |this| {
+                this.child(
+                    div()
+                        .size_1p5()
+                        .rounded_full()
+                        .bg(cx.theme().muted_foreground),
+                )
             })
-            .into_any_element()
+            .child(
+                div()
+                    // The tab uses the same press for its selection and for its move.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(close),
+            );
+        component::tab::Tab::new()
+            .label(name)
+            .aria_label(label)
+            .suffix(end)
+            .on_aux_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                if event.is_middle_click() {
+                    cx.emit(CloseTabRequest(index));
+                }
+            }))
     }
 
     /// Shows the text with the marks and the card above its margin.
@@ -363,20 +360,18 @@ impl DocumentPane {
         let is_open = state.open_note() == Some(place.index);
         let color = margin::color(note.is_kept, cx);
         let tab = tab.clone();
-        div()
-            .id(("mark", place.index))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(note.finding.reason.clone())
+        Button::new(("mark", place.index))
+            .ghost()
+            .selected(is_open)
+            // The keys for the findings reach the marks.
+            .tab_stop(false)
+            .accessibility_label(note.finding.reason.clone())
             .absolute()
             .left(px(place.left))
             .top(px(place.top))
             .size(px(margin::MARK_SIZE))
-            .rounded(cx.theme().radius)
+            .p_0()
             .occlude()
-            .cursor_pointer()
-            .when(is_open, |this| this.bg(color.opacity(0.12)))
-            .hover(|this| this.bg(color.opacity(0.12)))
             .child(margin::mark(note.kind(), color))
             .on_click(move |_, _, cx| {
                 tab.update(cx, |tab, cx| {

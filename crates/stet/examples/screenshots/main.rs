@@ -246,7 +246,18 @@ const OTHER: &[(&str, Act)] = &[
             ];
         })?;
         scene.press("cmd-,")?;
-        scene.click("Review")
+        // The page of the review is below the first page in the list.
+        scene.press("tab down enter")
+    }),
+    ("other-settings-glossary", |scene| {
+        scene.change(|values| {
+            values.review.glossary = vec![stet_review::Term {
+                avoid: "job runner".into(),
+                prefer: "scheduler".into(),
+            }];
+        })?;
+        scene.press("cmd-,")?;
+        scene.write("glossary")
     }),
     ("other-conflict", |scene| {
         scene.change(|values| values.saves_automatically = false)?;
@@ -349,6 +360,19 @@ fn main() -> Result<()> {
                 scene.press("cmd-;")
             })?;
             save(&images, &format!("other-small-{suffix}"), image)?;
+            let image = render(Some(&folder), &home, SMALL_WINDOW, appearance, |scene| {
+                scene.press("cmd-, tab down enter")
+            })?;
+            save(&images, &format!("other-small-settings-{suffix}"), image)?;
+            let image = render(Some(&folder), &home, SMALL_WINDOW, appearance, |scene| {
+                scene.open("docs/install.md", "Move")?;
+                scene.open("docs/reference/troubleshooting.md", "Compare")?;
+                scene.open_other(
+                    "a-long-name-for-the-notes-of-the-last-release.md",
+                    b"Notes.\n",
+                )
+            })?;
+            save(&images, &format!("other-small-tabs-{suffix}"), image)?;
         }
         count += 1;
     }

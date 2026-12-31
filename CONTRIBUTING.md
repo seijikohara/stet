@@ -3,7 +3,7 @@
 The document is for Rust developers who want to change Stet.
 
 - **Language:** Stet is a native macOS app, written in Rust.
-- **User interface:** [GPUI](https://gpui.rs) draws the window on the GPU.
+- **User interface:** [GPUI](https://gpui.rs) draws the window on the GPU. The controls come from [GPUI Kit](https://gpui-kit.com).
 - **Data:** The app keeps the settings as JSON in the user defaults of macOS. The drafts and the kept places are files in `~/Library/Application Support/Stet`.
 
 ## Build from source
@@ -114,6 +114,7 @@ The modules in the table contain the most important decisions:
 | `stet_core/src/document` | The text, the undo steps, the merge with another version, and the safe replacement of a file |
 | `stet_core/src/document/encoding.rs` | Finds the encoding of a file, replaces similar signs in the typed text, and refuses text that the encoding would change |
 | `stet_core/src/document/known.rs` | Connects a known encoding with the bytes of the file. After a change by another app, the encoding decides only about a file without Japanese text, and can add a question |
+| `stet_core/src/document/flush.rs` | Waits until a volume has the bytes of a file, also on a network volume that cannot empty the memory of its disk |
 | `stet_core/src/document/conflict.rs` | Moves the open conflicts with each change of the text |
 | `stet_core/src/markdown` | Divides the text into blocks, and updates only the changed blocks |
 | `stet_core/src/editing` | Changes formats, lists, and tables with the smallest edit |
@@ -134,6 +135,19 @@ The modules in the table contain the most important decisions:
 | `stet/src/model/analysis.rs` | Connects the Markdown blocks with the review |
 | `stet/src/model/spelling.rs` | Asks macOS only for the paragraphs that changed |
 | `stet/src/model/kept.rs` | Remembers the places that the user keeps |
+| `stet/src/ui/document.rs` | Shows the tabs of the documents, the text, and the marks in the margin |
+| `stet/src/ui/elements.rs` | Combines the controls of GPUI Kit for several parts of the window, and keeps the keyboard in the text after a click on a tab |
+
+### Parts without a control of GPUI Kit
+
+| Module | Reason |
+| --- | --- |
+| `stet_editor` | The view edits Markdown in its finished form, and marks findings in the text. |
+| `stet_editor/src/editor/toolbar.rs` | The commands above a selection have the colors and the font of the document. |
+| `stet/src/ui/list.rs` | A list shows the open item and the row of the keyboard at the same time. `List` and `Tree` have one selected row. |
+| `stet/src/ui/card.rs` | A card opens with a key next to a line of the text. `HoverCard` and `Popover` open next to a control. |
+| `stet/src/ui/state_band.rs` | A band contains buttons. `Alert` contains only text. |
+| `stet/src/ui/margin.rs` | The icons of GPUI Kit contain no signs of a proofreader. |
 
 ### Rules for a change
 
@@ -147,10 +161,18 @@ The modules in the table contain the most important decisions:
 - **Invented text in tests and images:** Never add real documents or names to the repository.
 - **A reason for each `unsafe` block:** Describe in a `SAFETY` comment why the call is correct.
 
+## Components and dependencies
+
+- **Components:** Build the window with the components of [GPUI Kit](https://gpui-kit.com). Create an own element only if GPUI Kit has no component with the function, and describe the reason in a comment.
+- **Versions:** Keep each crate at its latest version. The command `cargo update --dry-run --verbose` lists the crates with a newer version.
+- **Older versions:** If another crate needs an older version, write the reason above the entry in `Cargo.toml`.
+- **Unused crates:** Remove each crate and each feature that the code does not use.
+
 ## Sign the app with your own certificate
 
-By default, `script/bundle` creates an ad hoc signature.
-macOS cannot recognize two builds with an ad hoc signature as the same app, so each build can need the permissions again.
+By default, `script/bundle` creates an ad hoc signature, so macOS cannot recognize two builds as the same app.
+Each build can need the permissions again.
+
 A certificate from your own keychain gives your builds the same identity on your own Mac:
 
 1. Open **Keychain Access**, and select **Keychain Access** > **Certificate Assistant** > **Create a Certificate**.

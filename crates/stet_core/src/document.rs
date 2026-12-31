@@ -5,6 +5,7 @@ mod conflict;
 mod contents;
 mod edit;
 mod encoding;
+mod flush;
 mod history;
 mod known;
 mod merge;

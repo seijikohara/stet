@@ -17,7 +17,7 @@ stet_macos = { path = "crates/stet_macos" }
 stet_review = { path = "crates/stet_review" }
 
 # The library contains GPUI, so the app always has a matching version of both.
-gpui-kit = { version = "1.2.0", features = ["syntect"] }
+gpui-kit = "1.2.0"
 
 anyhow = "1"
 base64 = "0.23"
@@ -53,6 +53,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
 pulldown-cmark = { version = "0.13", default-features = false }
 raw-window-handle = "0.6"
 regex = "1"
+rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = { version = "0.11", default-features = false }

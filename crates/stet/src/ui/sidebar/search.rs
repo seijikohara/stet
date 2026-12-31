@@ -27,7 +27,7 @@ use crate::{
     theme::BODY,
     ui::{
         dialogs,
-        elements::{Placeholder, caption, emphasized, focus_field, quiet_icon},
+        elements::{caption, emphasized, empty, focus_field, quiet_icon},
         find,
         list::{self, ListState, Rows},
     },
@@ -208,6 +208,13 @@ impl Rows for Search {
         self.rows.len()
     }
 
+    fn is_expanded(&self, index: usize) -> Option<bool> {
+        match &self.rows[index] {
+            Row::File { path, .. } => Some(!self.closed.contains(path)),
+            Row::Result { .. } => None,
+        }
+    }
+
     fn label(&self, index: usize, _: &App) -> SharedString {
         match &self.rows[index] {
             Row::File { path, count } => {
@@ -293,19 +300,22 @@ impl Render for Search {
             cx,
         );
         let content = match &self.results {
-            Some(Err(error)) => Some(
-                Placeholder::new(IconName::CircleAlert, "The expression is not valid")
-                    .explanation(error.clone()),
-            ),
-            Some(Ok(results)) if results.files.is_empty() => Some(
-                Placeholder::new(IconName::Search, "No results")
-                    .explanation("Change the text, or turn off an option of the search."),
-            ),
+            Some(Err(error)) => Some(empty(
+                IconName::CircleAlert,
+                "The expression is not valid",
+                error.clone(),
+            )),
+            Some(Ok(results)) if results.files.is_empty() => Some(empty(
+                IconName::Search,
+                "No results",
+                "Change the text, or turn off an option of the search.",
+            )),
             Some(Ok(_)) => None,
-            None => Some(
-                Placeholder::new(IconName::Search, "Search the folder")
-                    .explanation("Type a word to find it in all documents."),
-            ),
+            None => Some(empty(
+                IconName::Search,
+                "Search the folder",
+                "Type a word to find it in all documents.",
+            )),
         };
         v_flex()
             .size_full()
@@ -354,7 +364,7 @@ impl Render for Search {
                     })),
             )
             .child(match content {
-                Some(placeholder) => placeholder.render(cx).into_any_element(),
+                Some(explanation) => explanation.into_any_element(),
                 None => list::render(self, "results", window, cx).into_any_element(),
             })
     }

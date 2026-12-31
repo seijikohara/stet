@@ -4,6 +4,8 @@ mod conflicts;
 mod encodings;
 mod export;
 mod files;
+mod focus;
+mod held_keys;
 mod links;
 mod lists;
 mod quit;
@@ -11,7 +13,9 @@ mod replace;
 mod replace_in_folder;
 mod restore;
 mod saving;
+mod settings;
 mod spelling;
+mod tabs;
 
 use std::{
     fs,
@@ -20,10 +24,11 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, Window,
+    AnyWindowHandle, App, AppContext as _, Entity, EntityInputHandler as _, Focusable as _,
+    KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput, TestAppContext, Window,
     base::Root,
     component::{WindowExt as _, input},
-    test::TestWindowExt as _,
+    test::{TestQueryExt as _, TestWindowExt as _},
 };
 use stet_core::document::LineEnding;
 use stet_editor::{Command, Run};
@@ -40,6 +45,8 @@ use crate::{
 
 /// Ends every pause of the app.
 const PAUSE: Duration = Duration::from_secs(2);
+/// The number of repeats that macOS sends while the user holds a key down.
+const REPEATS: usize = 4;
 
 /// The window with a folder of documents.
 struct Scene<'a> {
@@ -114,12 +121,66 @@ impl<'a> Scene<'a> {
         }
     }
 
+    /// Holds a key down for some repeats, and releases it.
+    fn hold(&mut self, key: &'static str) {
+        self.key_down(key, false);
+        for _ in 0..REPEATS {
+            self.key_down(key, true);
+        }
+        let keystroke = Keystroke::parse(key).unwrap();
+        self.act(|window, cx| {
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+        });
+    }
+
+    /// Sends one press or one repeat of a key. As in macOS, the document gets the text of a
+    /// key that no element used.
+    fn key_down(&mut self, key: &'static str, is_held: bool) {
+        let mut keystroke = Keystroke::parse(key).unwrap();
+        if key == "space" {
+            keystroke.key_char = Some(" ".to_owned());
+        }
+        let event = KeyDownEvent {
+            keystroke,
+            is_held,
+            prefer_character_input: false,
+        };
+        let shell = self.shell.clone();
+        self.act(|window, cx| {
+            let result = window.dispatch_event(PlatformInput::KeyDown(event), cx);
+            let tab = shell.read(cx).workspace().read(cx).active().cloned();
+            let editor = tab.map(|tab| tab.read(cx).editor().clone());
+            let editor = editor.filter(|editor| editor.focus_handle(cx).is_focused(window));
+            if let Some(editor) = editor.filter(|_| result.propagate && key == "space") {
+                editor.update(cx, |editor, cx| {
+                    editor.replace_text_in_range(None, " ", window, cx);
+                });
+            }
+        });
+    }
+
     fn input(&mut self, text: &str) {
         self.act(|window, cx| window.input(text, cx));
     }
 
     fn click(&mut self, id: impl Into<gpui_kit::ElementId>) {
         self.act(|window, cx| window.click(id, cx));
+    }
+
+    /// Clicks the center of the element with a name for VoiceOver. An open dialog covers the
+    /// elements of the window with the same name.
+    fn click_name(&mut self, name: &str) {
+        let place = self.act(|window, cx| {
+            let mut elements = window.find_all_by_label(name);
+            if window.has_active_dialog(cx) {
+                elements.retain(|element| element.path().contains(&"dialog".into()));
+            }
+            assert_eq!(elements.len(), 1, "{name}");
+            elements[0].bounds().center()
+        });
+        self.act(|window, cx| {
+            window.drag(place, place, cx);
+        });
     }
 
     fn dispatch(&mut self, action: impl gpui_kit::Action) {
@@ -182,6 +243,8 @@ fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Shell>) {
     let window = cx.add_window(|window, cx| {
         let view = cx.new(|cx| Shell::new(window, cx));
         shell = Some(view.clone());
+        // Only an active window reports that the keyboard moved.
+        window.activate_window();
         Root::new(view, window, cx)
     });
     (window.into(), shell.unwrap())
@@ -380,6 +443,9 @@ fn a_mark_in_the_margin_opens_its_card(cx: &mut TestAppContext) {
     scene.click(("mark", 1_usize));
     scene.press("escape");
     assert_eq!(scene.tab(|tab, _| tab.open_note()), None);
+    // A click on a mark does not take the keyboard from the text.
+    scene.input("Now. ");
+    assert!(scene.text().contains("Now. The file is read"));
     scene.press("shift-cmd-r");
     scene.act(|window, _| assert!(window.try_find(("mark", 1_usize)).is_none()));
 }
@@ -605,25 +671,4 @@ fn the_export_is_a_complete_page(cx: &mut TestAppContext) {
         copied.as_deref().map(str::trim),
         Some("Title\n\nSome text.")
     );
-}
-
-#[gpui_kit::test]
-fn the_settings_change_the_review_at_once(cx: &mut TestAppContext) {
-    let mut scene = Scene::new(cx, &[("a.md", REVIEWED)]);
-    scene.open("a.md", "The file");
-    let count = |scene: &mut Scene<'_>| scene.tab(|tab, _| tab.notes().len());
-    let all = count(&mut scene);
-    scene.press("cmd-,");
-    scene.click("Review");
-    scene.click("English");
-    assert_eq!(count(&mut scene), 0);
-    scene.click("English");
-    assert_eq!(count(&mut scene), all);
-    scene.change(|values| {
-        values.review.glossary = vec![stet_review::Term {
-            avoid: "app".into(),
-            prefer: "scheduler".into(),
-        }];
-    });
-    assert_eq!(count(&mut scene), all + 1);
 }

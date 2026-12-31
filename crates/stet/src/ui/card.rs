@@ -1,4 +1,7 @@
 //! The card in the margin that explains a finding.
+//!
+//! The `HoverCard` and the `Popover` of GPUI Kit open next to the element that the user
+//! points at or clicks. The card also opens with a key, next to a line of the text.
 
 use std::time::Duration;
 

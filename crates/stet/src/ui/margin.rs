@@ -1,7 +1,8 @@
 //! The marks of an editor in the margin of the document.
 //!
 //! Each kind of finding has the shape that a proofreader draws on paper. A list and a
-//! card show the same shapes.
+//! card show the same shapes. The icons of GPUI Kit contain no signs of a proofreader, so
+//! the app draws the shapes.
 
 use std::ops::Range;
 

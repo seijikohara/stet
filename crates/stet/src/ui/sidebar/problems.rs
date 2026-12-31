@@ -4,9 +4,13 @@ use std::{path::Path, sync::Arc};
 
 use gpui_kit::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window,
-    component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex},
+    component::{
+        StyledExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex, v_flex,
+    },
     div,
 };
 use stet_core::library::{BrokenLink, BrokenReason};
@@ -18,7 +22,7 @@ use crate::{
     model::{NoteKind, Workspace, WorkspaceEvent, workspace::Target},
     theme::BODY,
     ui::{
-        elements::{Placeholder, caption, quiet_icon},
+        elements::{caption, empty, quiet_icon},
         list::{self, ListState, Rows},
         margin,
     },
@@ -89,24 +93,25 @@ impl Problems {
         if count == 0 {
             return None;
         }
-        let theme = cx.theme();
         let text = format!("{} in {}", format::count(count, "finding"), tab.name());
         Some(
-            h_flex()
-                .id("findings-of-document")
-                .role(Role::Button)
-                .aria_label(text.clone())
-                .flex_none()
-                .h_9()
-                .mx_2()
-                .px_1p5()
-                .gap_1p5()
-                .rounded(theme.radius)
-                .hover(|this| this.bg(theme.list_hover))
-                .text_size(BODY)
-                .child(margin::mark(NoteKind::Replace, margin::color(false, cx)))
-                .child(div().flex_1().min_w_0().truncate().child(text))
-                .on_click(dispatch(ShowFindings)),
+            div().flex_none().px_2().child(
+                Button::new("findings-of-document")
+                    .ghost()
+                    .w_full()
+                    .px_1p5()
+                    .accessibility_label(text.clone())
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_1p5()
+                            .text_size(BODY)
+                            .child(margin::mark(NoteKind::Replace, margin::color(false, cx)))
+                            .child(div().flex_1().min_w_0().truncate().child(text)),
+                    )
+                    .on_click(dispatch(ShowFindings)),
+            ),
         )
     }
 }
@@ -207,10 +212,12 @@ impl Rows for Problems {
 impl Render for Problems {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = if self.rows.is_empty() {
-            Placeholder::new(IconName::Check, "No broken links")
-                .explanation("Every link in this folder has a target.")
-                .render(cx)
-                .into_any_element()
+            empty(
+                IconName::Check,
+                "No broken links",
+                "Every link in this folder has a target.",
+            )
+            .into_any_element()
         } else {
             list::render(self, "problems", window, cx).into_any_element()
         };

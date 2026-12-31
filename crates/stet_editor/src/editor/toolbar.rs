@@ -1,12 +1,18 @@
 //! The commands above a selection.
+//!
+//! The editor draws the buttons with the colors and the font of its own `Style`. A button of
+//! GPUI Kit has the colors of the theme, and an italic or a bold letter needs its own element.
 
 use std::time::Duration;
 
 use gpui_kit::{
     AnyElement, Bounds, BoxShadow, Context, FontWeight, InteractiveElement as _, IntoElement as _,
     MouseButton, ParentElement as _, Pixels, Point, SharedString, Size,
-    StatefulInteractiveElement as _, Styled as _, Task, accesskit::Toggled, black, canvas,
-    component::tooltip::Tooltip, div, point, px,
+    StatefulInteractiveElement as _, Styled as _, Task,
+    accesskit::Toggled,
+    black, canvas,
+    component::{ActiveTheme as _, tooltip::Tooltip},
+    div, point, px,
 };
 use stet_core::{
     editing::InlineFormat,
@@ -113,7 +119,7 @@ impl Editor {
             .items_center()
             .gap(px(2.))
             .p(px(3.))
-            .rounded(px(8.))
+            .rounded(cx.theme().radius_lg)
             .border_1()
             .border_color(style.border)
             .bg(style.background)
@@ -167,7 +173,7 @@ impl Editor {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(5.))
+            .rounded(cx.theme().radius)
             .cursor_pointer()
             .text_color(color)
             .hover(move |style| style.bg(hover))

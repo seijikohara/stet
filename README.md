@@ -164,7 +164,7 @@ Stet stores its data in three places:
 | --- | --- |
 | Time to process one typed character in a document of 1 MB | Median 7 to 8 ms, longest 11 ms |
 | Time to index a folder with 5,000 files | Median 0.3 s, longest 0.5 s |
-| Memory with an open folder | 31 MB |
+| Memory with an open folder | 32 MB |
 | CPU time in 10 min without use | 0.01 s |
 | Size of the app | 25 MB |
 

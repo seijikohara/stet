@@ -4,16 +4,17 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    StatefulInteractiveElement as _, Styled as _,
     component::{
         ActiveTheme as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
+        empty::EmptyContent,
         h_flex, v_flex,
     },
     div, px, relative,
 };
 
-use super::elements::{Placeholder, caption, quiet_icon};
+use super::elements::{caption, empty, quiet_icon};
 use crate::{
     actions::{GoToFile, NewDocument, OpenFile, OpenFolder, WINDOW_CONTEXT, dispatch},
     assets::IconName,
@@ -30,24 +31,29 @@ const LIST_LENGTH: usize = 6;
 /// Shows what the user can open.
 pub fn render(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
     if workspace.read(cx).folder().is_some() {
-        return Placeholder::new(IconName::FileText, "No document is open")
-            .explanation("Select a file on the left, or create a document.")
-            .action(
+        let actions = h_flex()
+            .gap_2()
+            .child(
                 Button::new("go-to-file")
                     .outline()
                     .label("Go to file…")
                     .tooltip_with_action("Search the files", &GoToFile, Some(WINDOW_CONTEXT))
                     .on_click(dispatch(GoToFile)),
             )
-            .action(
+            .child(
                 Button::new("new-document")
                     .primary()
                     .label("New document")
                     .tooltip_with_action("Create a document", &NewDocument, Some(WINDOW_CONTEXT))
                     .on_click(dispatch(NewDocument)),
-            )
-            .render(cx)
-            .into_any_element();
+            );
+        return empty(
+            IconName::FileText,
+            "No document is open",
+            "Select a file on the left, or create a document.",
+        )
+        .content(EmptyContent::new().child(actions))
+        .into_any_element();
     }
     start(workspace, cx)
 }
@@ -153,24 +159,24 @@ fn folder_row(
     folder: PathBuf,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let theme = cx.theme();
     let name = format::name(&folder);
     let location = folder.parent().map(format::path).unwrap_or_default();
     let workspace = workspace.clone();
-    h_flex()
-        .id(("folder", index))
-        .test_support()
-        .role(Role::Button)
-        .aria_label(format!("Open {name}"))
-        .h_8()
+    Button::new(("folder", index))
+        .ghost()
+        .w_full()
         .px_2()
-        .gap_2()
-        .rounded(theme.radius)
-        .text_size(BODY)
-        .hover(|this| this.bg(theme.list_hover))
-        .child(quiet_icon(IconName::Folder, cx))
-        .child(div().flex_none().max_w_1_2().truncate().child(name))
-        .child(caption(location, cx).min_w_0().truncate())
+        .accessibility_label(format!("Open {name}"))
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .text_size(BODY)
+                .child(quiet_icon(IconName::Folder, cx))
+                .child(div().flex_none().max_w_1_2().truncate().child(name))
+                .child(caption(location, cx).min_w_0().truncate()),
+        )
         .on_click(move |_, _, cx| open(&workspace, &folder, cx))
 }
 
