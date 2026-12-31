@@ -211,11 +211,14 @@ impl Rows for Review {
         };
         let is_kept = note.is_kept;
         let (keep_label, keep_tooltip) = keep_words(is_kept);
+        // The keyboard has shortcuts for the buttons, so the list stays one stop of the Tab
+        // key.
         let apply = (note.finding.replacements.len() == 1 && !is_kept).then(|| {
             let tab = tab.clone();
             Button::new(("apply-row", index))
                 .outline()
                 .xsmall()
+                .tab_stop(false)
                 .label("Apply")
                 .tooltip("Change the text")
                 .on_click(move |_, window, cx| {
@@ -234,6 +237,7 @@ impl Rows for Review {
                 Button::new(("keep-row", index))
                     .outline()
                     .xsmall()
+                    .tab_stop(false)
                     .label(keep_label)
                     .tooltip(keep_tooltip)
                     .on_click({
@@ -281,7 +285,7 @@ impl Rows for Review {
 }
 
 impl Render for Review {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !Settings::get(cx).shows_review {
             return Placeholder::new(IconName::SpellCheck, "The review is off")
                 .explanation("The document shows no marks.")
@@ -312,7 +316,7 @@ impl Render for Review {
                     .render(cx)
                     .into_any_element()
             } else {
-                list::render(self, "findings", cx).into_any_element()
+                list::render(self, "findings", window, cx).into_any_element()
             })
             .into_any_element()
     }

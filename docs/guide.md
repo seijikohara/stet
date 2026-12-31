@@ -633,7 +633,11 @@ The usual macOS shortcuts with <kbd>⌃</kbd> also work, such as <kbd>⌃A</kbd>
 
 | Action | Shortcut |
 | --- | --- |
+| Move to the next or the previous list or button | <kbd>Tab</kbd>, <kbd>⇧Tab</kbd> |
 | Select the next or the previous row | <kbd>↓</kbd>, <kbd>↑</kbd> |
 | Open or close a folder | <kbd>→</kbd>, <kbd>←</kbd> |
 | Open the selected row | <kbd>Return</kbd> or <kbd>Space</kbd> |
 | Move the selected file to the Trash | <kbd>⌘⌫</kbd> |
+
+In a document, <kbd>Tab</kbd> changes the text. To leave the document, press <kbd>⌘1</kbd>.
+If a folder is open, the shortcut moves to the sidebar, and <kbd>⇧Tab</kbd> then leads to the panel.

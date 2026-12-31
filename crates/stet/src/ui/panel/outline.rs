@@ -134,7 +134,7 @@ impl Rows for Outline {
 }
 
 impl Render for Outline {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.len(cx) == 0 {
             return Placeholder::new(IconName::Heading, "No headings")
                 .explanation("Start a line with # to add a heading.")
@@ -143,7 +143,7 @@ impl Render for Outline {
         }
         v_flex()
             .size_full()
-            .child(list::render(self, "outline", cx))
+            .child(list::render(self, "outline", window, cx))
             .into_any_element()
     }
 }

@@ -5,6 +5,7 @@ mod encodings;
 mod export;
 mod files;
 mod links;
+mod lists;
 mod quit;
 mod replace;
 mod replace_in_folder;

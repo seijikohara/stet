@@ -71,9 +71,6 @@ impl ReplaceForm {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
-        let mut list = ListState::new(cx);
-        // The Tab key moves the keyboard from the field to the list.
-        list.focus = list.focus.tab_stop(true);
         let mut form = Self {
             _subscription: cx.subscribe(&input, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -86,7 +83,7 @@ impl ReplaceForm {
             plan: Err(SharedString::default()),
             excluded: HashSet::new(),
             rows: Vec::new(),
-            list,
+            list: ListState::new(cx),
             control: Control::default(),
             task: Task::ready(()),
         };
@@ -273,7 +270,7 @@ impl Rows for ReplaceForm {
 }
 
 impl Render for ReplaceForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let explanation = match &self.plan {
             Ok(files) if files.is_empty() => caption("The text needs no change.", cx),
             Ok(_) => caption(self.status(cx), cx),
@@ -291,7 +288,7 @@ impl Render for ReplaceForm {
                     .py_1()
                     .rounded(radius)
                     .bg(background)
-                    .child(list::render(self, "changes", cx)),
+                    .child(list::render(self, "changes", window, cx)),
             )
     }
 }

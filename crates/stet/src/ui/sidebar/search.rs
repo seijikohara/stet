@@ -265,7 +265,7 @@ impl Rows for Search {
 }
 
 impl Render for Search {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let options = find::options(
             &self.query,
             |this: &mut Self, toggle, _, cx| {
@@ -323,7 +323,7 @@ impl Render for Search {
             )
             .child(match content {
                 Some(placeholder) => placeholder.render(cx).into_any_element(),
-                None => list::render(self, "results", cx).into_any_element(),
+                None => list::render(self, "results", window, cx).into_any_element(),
             })
     }
 }
