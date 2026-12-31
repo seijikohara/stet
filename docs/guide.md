@@ -246,7 +246,7 @@ It also skips paths that start with `/` and have no file, because a website can 
 
 Stet first saves the open documents of the folder, also if you turned off **Save automatically**.
 It then renames the file and corrects the links in the listed documents.
-It writes these documents immediately.
+It writes the changed documents immediately.
 
 - The command also works for folders in the sidebar, but it cannot move a file to another folder.
 - **Undo:** To restore the name and all links, click **Undo** in the message, or select **Edit** > **Undo Changes of Files**.
@@ -388,7 +388,7 @@ An exported page is one HTML file with a table of contents. It adapts to a light
 - The page contains no front matter, no comments, and no scripts. It shows other HTML as text.
 - Links such as `[[setup]]` become text if they point to another file.
 
-Printed pages and PDF files have the same content as an exported page. These differences apply:
+Printed pages and PDF files have the same content as an exported page, with some differences:
 
 - **Images on the Internet:** The pages show the text of the image instead. Stet makes no request for them.
 - **Colors:** The pages always have the colors of a light appearance.
