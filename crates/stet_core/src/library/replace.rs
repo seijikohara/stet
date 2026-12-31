@@ -110,18 +110,20 @@ impl Index {
 }
 
 impl FileReplacement {
-    /// Changes the file on the disk.
+    /// Changes the file on the disk. `latest` is the current entry of
+    /// [`Encodings`](super::Encodings) for the file, which can be newer than the search.
     ///
     /// # Errors
     ///
     /// Returns [`Error::ChangedOnDisk`] when the text or the encoding of the file differs
     /// from the one of the search, and the errors of [`FileChange::apply`].
-    pub fn apply(&self) -> Result<FileChange, Error> {
+    pub fn apply(&self, latest: Option<&KnownEncoding>) -> Result<FileChange, Error> {
         let change = FileChange::of_file(
             &self.path,
             &self.text,
             self.encoding,
             self.known.as_ref(),
+            latest,
             &self.replacements,
         )?;
         change.apply()?;
@@ -214,7 +216,7 @@ mod tests {
         // The preview changes nothing.
         assert_eq!(folder.read("c.md"), "job");
         for file in &files {
-            file.apply().unwrap();
+            file.apply(None).unwrap();
         }
         assert_eq!(
             folder.read("a.md"),
@@ -242,7 +244,7 @@ mod tests {
         let folder = Folder::new(&[("a.md", "job")]);
         let files = plan(&folder, &query("job"), "task");
         folder.write("a.md", "a job");
-        assert!(matches!(files[0].apply(), Err(Error::ChangedOnDisk(_))));
+        assert!(matches!(files[0].apply(None), Err(Error::ChangedOnDisk(_))));
         assert_eq!(folder.read("a.md"), "a job");
     }
 
@@ -312,7 +314,10 @@ mod tests {
         let files = plan(&folder, &query("job"), "作業");
         let bytes = shift_jis("job ｶﾀｶﾅ､ｶﾀｶﾅ｡");
         fs::write(folder.path("a.md"), &bytes).unwrap();
-        assert!(matches!(files[0].apply(), Err(Error::UncertainEncoding(_))));
+        assert!(matches!(
+            files[0].apply(None),
+            Err(Error::UncertainEncoding(_))
+        ));
         assert_eq!(fs::read(folder.path("a.md")).unwrap(), bytes);
     }
 
@@ -329,19 +334,48 @@ mod tests {
         let files = index.replace(&query("job"), "作業", &unsaved, &control);
         let file = files.unwrap().remove(0);
         assert_eq!(file.excerpts[0].text, "他 作業");
-        let change = file.apply().unwrap();
+        let change = file.apply(None).unwrap();
         assert_eq!(fs::read(&path).unwrap(), TASK);
         change.undo().unwrap();
         assert_eq!(fs::read(&path).unwrap(), JOB);
         // Another application saves the same text in UTF-8.
         folder.write("a.md", "他 job");
-        assert!(matches!(file.apply(), Err(Error::ChangedOnDisk(_))));
+        assert!(matches!(file.apply(None), Err(Error::ChangedOnDisk(_))));
         assert_eq!(folder.read("a.md"), "他 job");
         let mut document = Document::new(Contents::new("他 job", Format::default()));
         assert!(file.edit(&document).is_none());
         document = Document::new(Contents::read_as(&path, Some(Encoding::EucJp)).unwrap());
         assert_eq!(document.format().encoding, Encoding::Utf8);
         assert!(file.edit(&document).is_none());
+    }
+
+    #[test]
+    fn an_encoding_that_is_newer_than_the_search_stops_the_replacement() {
+        // The bytes are `他 job` in EUC-JP.
+        const JOB: &str = "¾ job";
+        let folder = Folder::new(&[("a.md", JOB)]);
+        let path = folder.path("a.md");
+        let files = plan(&folder, &query("job"), "作業");
+        let known = |encoding| KnownEncoding::new(encoding, JOB.as_bytes());
+        let result = files[0].apply(Some(&known(Encoding::EucJp)));
+        assert!(matches!(result, Err(Error::ChangedOnDisk(_))));
+        // The encoding of older bytes does not decide.
+        let older = KnownEncoding::new(Encoding::EucJp, b"job");
+        let result = files[0].apply(Some(&older));
+        assert!(matches!(result, Err(Error::UncertainEncoding(_))));
+        assert_eq!(folder.read("a.md"), JOB);
+        files[0].apply(Some(&known(Encoding::Utf8))).unwrap();
+        assert_eq!(folder.read("a.md"), "¾ 作業");
+
+        folder.write("a.md", JOB);
+        let index = folder.open_as("a.md", Encoding::EucJp).index();
+        let (unsaved, control) = (HashMap::new(), Control::default());
+        let files = index.replace(&query("job"), "作業", &unsaved, &control);
+        let files = files.unwrap();
+        let result = files[0].apply(Some(&known(Encoding::Utf8)));
+        assert!(matches!(result, Err(Error::ChangedOnDisk(_))));
+        files[0].apply(Some(&known(Encoding::EucJp))).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"\xC2\xBE \xBA\xEE\xB6\xC8");
     }
 
     #[test]
@@ -355,7 +389,7 @@ mod tests {
         let unsaved = HashMap::from([(Arc::from(path.as_path()), contents.clone())]);
         let files = index.replace(&query("job"), "作業", &unsaved, &Control::default());
         contents.write(&path, None).unwrap();
-        files.unwrap()[0].apply().unwrap();
+        files.unwrap()[0].apply(None).unwrap();
         let expected = shift_jis("作業 ｶﾀｶﾅ､ｶﾀｶﾅ｡");
         assert_eq!(fs::read(&path).unwrap(), expected);
     }
@@ -366,10 +400,10 @@ mod tests {
         let bytes = shift_jis("job です");
         fs::write(folder.path("b.md"), &bytes).unwrap();
         let files = plan(&folder, &query("job"), "1¢〜2¢");
-        let change = files[0].apply().unwrap();
+        let change = files[0].apply(None).unwrap();
         assert_eq!(folder.read("a.md"), "1¢〜2¢ です");
         change.undo().unwrap();
-        let change = files[1].apply().unwrap();
+        let change = files[1].apply(None).unwrap();
         let changed = shift_jis("1￠～2￠ です");
         assert_eq!(fs::read(folder.path("b.md")).unwrap(), changed);
         change.undo().unwrap();
@@ -406,7 +440,7 @@ mod tests {
         }
         let files = plan(&folder, &query("9〜17"), "8〜16");
         assert_eq!(files[1].excerpts[0].text, "8～16、です");
-        files[1].apply().unwrap();
+        files[1].apply(None).unwrap();
         assert_eq!(fs::read(&c).unwrap(), shift_jis("8～16、です"));
         // The same sign needs no replacement.
         let same = plan(&folder, &query("〜"), "〜");
@@ -436,7 +470,7 @@ mod tests {
                 let bytes = encoded(&format!("これは入力{rest}"), encoding);
                 fs::write(&path, &bytes).unwrap();
                 let files = plan(&folder, &query("これは入力"), "");
-                let change = files[0].apply().unwrap();
+                let change = files[0].apply(None).unwrap();
                 assert_eq!(fs::read(&path).unwrap(), encoded(rest, encoding));
                 change.undo().unwrap();
                 assert_eq!(fs::read(&path).unwrap(), bytes, "{encoding:?}: {rest}");

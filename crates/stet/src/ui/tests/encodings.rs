@@ -701,6 +701,7 @@ fn a_selection_of_an_older_version_has_no_effect(cx: &mut TestAppContext) {
     scene.dispatch(actions::CloseTab);
     assert!(scene.problems().is_empty());
 }
+
 #[gpui_kit::test]
 fn an_open_document_keeps_its_encoding_while_its_file_has_no_japanese_text(
     cx: &mut TestAppContext,
@@ -740,6 +741,7 @@ fn a_replacement_uses_the_encoding_of_a_file_that_lost_its_japanese_text(cx: &mu
     assert_eq!(replaced, b"\xBA\xEE\xB6\xC8\n");
     assert_eq!(scene.read("a.md"), "job\n");
 }
+
 #[gpui_kit::test]
 fn a_rename_names_a_short_text_with_a_remembered_encoding(cx: &mut TestAppContext) {
     // `他 [b](b.md)` in EUC-JP, which is `¾ [b](b.md)` in UTF-8.
@@ -754,6 +756,7 @@ fn a_rename_names_a_short_text_with_a_remembered_encoding(cx: &mut TestAppContex
     assert_eq!(scene.rename_and_undo("a.md"), LINK);
     assert!(reports.borrow()[0].contains("a.md can have several encodings"));
 }
+
 #[gpui_kit::test]
 fn an_uncertain_file_stays_a_problem_after_its_document_closes(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("z.md", "job\n")]);
@@ -771,6 +774,7 @@ fn an_uncertain_file_stays_a_problem_after_its_document_closes(cx: &mut TestAppC
     scene.click(("encoding", 0_usize));
     assert_eq!(scene.text(), "他 job\n");
 }
+
 #[gpui_kit::test]
 fn the_app_remembers_the_encoding_of_each_replacement(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("z.md", "")]);
@@ -788,6 +792,7 @@ fn the_app_remembers_the_encoding_of_each_replacement(cx: &mut TestAppContext) {
     let replaced = scene.replace_and_undo("a.md", "作業");
     assert_eq!(replaced, "café 作業\n".as_bytes());
 }
+
 #[gpui_kit::test]
 fn the_user_can_correct_a_wrong_selection(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("z.md", "")]);
@@ -805,4 +810,20 @@ fn the_user_can_correct_a_wrong_selection(cx: &mut TestAppContext) {
     scene.click(("encoding", 2_usize));
     assert_eq!(scene.text(), text);
     assert_eq!(scene.encoding(), Encoding::Utf8);
+}
+
+#[gpui_kit::test]
+fn a_replacement_uses_an_encoding_that_is_newer_than_the_search(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    fs::write(scene.path("a.md"), JOB).unwrap();
+    scene.press("cmd-r");
+    // The search reads the file as UTF-8.
+    scene.prepare_replacement("job", "作業");
+    let (path, reports) = (scene.path("a.md"), scene.reports());
+    scene.change(|values| {
+        values.select_encoding(&path, KnownEncoding::new(Encoding::EucJp, JOB));
+    });
+    scene.click("replace");
+    assert_eq!(scene.bytes("a.md"), JOB);
+    assert!(reports.borrow()[0].contains("a.md changed after the search"));
 }

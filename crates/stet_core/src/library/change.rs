@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 use crate::{
     Error,
-    document::{Contents, Document, Edit, Encoding, Hint, KnownEncoding, Replacement, read_bytes},
+    document::{
+        Contents, Document, Edit, Encoding, Fingerprint, Hint, KnownEncoding, Replacement,
+        read_bytes,
+    },
 };
 
 /// A change of one file, with the contents before it and after it.
@@ -39,7 +42,9 @@ impl FileChange {
     }
 
     /// Returns the change of a file that still has the text and the encoding of the index.
-    /// `known` is the value that decided the encoding, or `None` when the bytes did.
+    /// `known` is the value that decided the encoding, or `None` when the bytes did. `latest`
+    /// is the entry of [`Encodings`](super::Encodings) for the file at the time of the call.
+    /// The application can have written the file after the index read it.
     ///
     /// The function does not write the file. Its error is [`Error::ChangedOnDisk`] when the
     /// file differs, because a new text in the wrong encoding damages the file.
@@ -48,13 +53,16 @@ impl FileChange {
         text: &str,
         encoding: Encoding,
         known: Option<&KnownEncoding>,
+        latest: Option<&KnownEncoding>,
         replacements: &[Replacement],
     ) -> Result<Self, Error> {
         let bytes = read_bytes(path)?;
         if known.is_some_and(|known| !known.is_for(&bytes)) {
             return Err(Error::ChangedOnDisk(path.to_owned()));
         }
-        let hint = known.map_or(Hint::None, |known| Hint::Known(known.encoding));
+        let hint = latest
+            .or(known)
+            .map_or(Hint::None, |known| known.hint(&Fingerprint::of(&bytes)));
         let old = Contents::decode(bytes, hint)?;
         if old.text() != text || old.format.encoding != encoding {
             return Err(Error::ChangedOnDisk(path.to_owned()));

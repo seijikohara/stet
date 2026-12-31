@@ -401,7 +401,7 @@ mod tests {
                 };
                 let files = plan(&index);
                 fs::write(&path, other).unwrap();
-                assert!(matches!(files[0].apply(), Err(Error::ChangedOnDisk(_))));
+                assert!(matches!(files[0].apply(None), Err(Error::ChangedOnDisk(_))));
                 assert!(folder.update(&library, &["a.md"]));
                 assert!(library.index().problems()[0].is_uncertain());
                 assert_eq!(plan(&library.index()), []);
@@ -455,7 +455,7 @@ mod tests {
             .index()
             .replace(&query, "作業", &unsaved, &control)
             .unwrap();
-        files[0].apply().unwrap();
+        files[0].apply(None).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"\xBA\xEE\xB6\xC8");
     }
 

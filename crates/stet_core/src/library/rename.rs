@@ -220,7 +220,17 @@ impl Rename {
         let changes = self.edits.iter().map(|edit| {
             let text = &edit.page.text;
             let known = edit.known.as_ref();
-            FileChange::of_file(&edit.path, text, edit.encoding, known, &edit.replacements)
+            // The caller updates the library directly before a rename, so the index has the
+            // latest encodings.
+            let latest = None;
+            FileChange::of_file(
+                &edit.path,
+                text,
+                edit.encoding,
+                known,
+                latest,
+                &edit.replacements,
+            )
         });
         let changes = changes.collect::<Result<Vec<_>, _>>();
         changes

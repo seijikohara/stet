@@ -204,7 +204,9 @@ pub fn explain_uncertain(files: &[Arc<Path>], is_done: bool) -> Option<SharedStr
 
 /// A step of a command that works on the disk.
 enum Operation {
-    Replace(FileReplacement),
+    /// Replaces text. The second value is the known encoding of the file at the start of the
+    /// command.
+    Replace(FileReplacement, Option<KnownEncoding>),
     Restore(FileChange),
     /// Finds the files that the replacement ignored because of their encoding.
     FindUncertain(Arc<Index>, SearchQuery),
@@ -214,7 +216,7 @@ impl Operation {
     /// Returns the file that the step changes.
     fn path(&self) -> Option<&Path> {
         match self {
-            Self::Replace(file) => Some(&file.path),
+            Self::Replace(file, _) => Some(&file.path),
             Self::Restore(change) => Some(&change.path),
             Self::FindUncertain(..) => None,
         }
@@ -222,7 +224,7 @@ impl Operation {
 
     fn run(self, outcome: &mut Outcome, control: &Control) {
         match self {
-            Self::Replace(file) => match file.apply() {
+            Self::Replace(file, known) => match file.apply(known.as_ref()) {
                 Ok(change) => {
                     outcome.writes.extend(Write::of(&change));
                     outcome.changes.push(change);
@@ -299,9 +301,12 @@ impl Workspace {
             .collect();
         let mut outcome = Outcome::default();
         let mut operations = Vec::new();
+        // Another command can have written the files after the search.
+        let mut encodings = self.encodings(cx);
         for file in files {
             let Some(tab) = self.unsaved_tab(&file.path, cx) else {
-                operations.push(Operation::Replace(file));
+                let known = encodings.remove(&*file.path);
+                operations.push(Operation::Replace(file, known));
                 continue;
             };
             match file.edit(tab.read(cx).editor().read(cx).document()) {
