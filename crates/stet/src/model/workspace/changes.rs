@@ -12,8 +12,8 @@ use futures_channel::oneshot;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Window};
 use stet_core::{
     Control, Error,
-    document::Contents,
-    library::{FileChange, FileReplacement, Index, Renamed, SearchQuery},
+    document::{Contents, KnownEncoding},
+    library::{FileChange, FileReplacement, Index, RenameFailure, Renamed, SearchQuery},
 };
 
 use super::{RESTORE_HELP, Workspace, WorkspaceEvent};
@@ -74,10 +74,50 @@ pub(super) struct PreparedMove {
 /// documents. The third argument gets a message at the end of the command.
 type StartMove = Box<dyn FnOnce(&mut Workspace, bool, Vec<Waiting>, &mut Context<Workspace>)>;
 
+/// A file that a command wrote, with its encoding before the write and after it.
+#[derive(Debug)]
+pub(super) struct Write {
+    pub(super) path: PathBuf,
+    pub(super) old: KnownEncoding,
+    pub(super) new: KnownEncoding,
+}
+
+impl Write {
+    /// Returns the write of a finished change.
+    fn of(change: &FileChange) -> Option<Self> {
+        // The change encoded both texts already, so the function has no error.
+        let (old, new) = change.known_encodings().ok()?;
+        let path = change.path.clone();
+        Some(Self { path, old, new })
+    }
+
+    /// Returns the write that took a change back.
+    fn of_undo(change: &FileChange) -> Option<Self> {
+        let Self { path, old, new } = Self::of(change)?;
+        Some(Self {
+            path,
+            old: new,
+            new: old,
+        })
+    }
+
+    /// Returns the writes of a rename, or of its undo. The paths are the ones after the move.
+    pub(super) fn of_rename(result: &Result<Renamed, RenameFailure>) -> Vec<Self> {
+        let renamed = match result {
+            Ok(renamed) => Some(renamed),
+            Err(failure) => failure.partial.as_ref().map(|partial| &partial.renamed),
+        };
+        let changes = renamed.into_iter().flat_map(|renamed| &renamed.changes);
+        changes.filter_map(Self::of).collect()
+    }
+}
+
 /// The result of a command that changed many files.
 #[derive(Debug, Default)]
 pub(super) struct Outcome {
     changes: Vec<FileChange>,
+    /// The files that the app wrote. A change of an open document can be only in its editor.
+    writes: Vec<Write>,
     /// The reasons for the files that the app did not change.
     skipped: Vec<String>,
     /// The changes that the app could not take back.
@@ -174,11 +214,17 @@ impl Operation {
     fn run(self, outcome: &mut Outcome, control: &Control) {
         match self {
             Self::Replace(file) => match file.apply() {
-                Ok(change) => outcome.changes.push(change),
+                Ok(change) => {
+                    outcome.writes.extend(Write::of(&change));
+                    outcome.changes.push(change);
+                }
                 Err(error) => outcome.explain(&file.path, &error, CHANGED_AFTER_SEARCH),
             },
             Self::Restore(change) => match change.undo() {
-                Ok(()) => outcome.changes.push(change),
+                Ok(()) => {
+                    outcome.writes.extend(Write::of_undo(&change));
+                    outcome.changes.push(change);
+                }
                 Err(error) => {
                     outcome.explain(&change.path, &error, CHANGED_LATER);
                     outcome.remaining.push(change);
@@ -375,7 +421,8 @@ impl Workspace {
         let root = self.root().map(Path::to_owned);
         self.start_command(
             move |control| run(operations, outcome, control),
-            move |this, outcome, cx| {
+            move |this, mut outcome, cx| {
+                this.follow_changes(std::mem::take(&mut outcome.writes), cx);
                 for tab in held {
                     tab.update(cx, Tab::release);
                 }

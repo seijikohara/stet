@@ -14,6 +14,7 @@ use super::{
     body::{Body, LineEnding},
     edit::Replacement,
     encoding::{self, Encoding},
+    known::{Fingerprint, KnownEncoding},
 };
 use crate::Error;
 
@@ -84,7 +85,8 @@ impl Contents {
         Self::decode(bytes, None)
     }
 
-    fn decode(bytes: Vec<u8>, known: Option<Encoding>) -> Result<Self, Error> {
+    /// Finds the encoding of the bytes as [`Contents::read_as`] does.
+    pub(crate) fn decode(bytes: Vec<u8>, known: Option<Encoding>) -> Result<Self, Error> {
         let decoded = encoding::decode(bytes, known)?;
         let body = Body::parse(decoded.text);
         Ok(Self {
@@ -140,18 +142,47 @@ impl Contents {
         Self::read_as(path, None)
     }
 
-    /// Reads a file. `known` is the encoding that the user selected, or the one that the
-    /// file had before. The function uses it when the bytes can have several encodings.
+    /// Reads a file. The function uses `known` when the bytes can have several encodings. If
+    /// another application can have changed the file, call [`Contents::read_known`] instead.
     ///
     /// # Errors
     ///
     /// The errors are the same as for [`Contents::read`].
     pub fn read_as(path: &Path, known: Option<Encoding>) -> Result<Self, Error> {
-        let bytes = fs::read(path).map_err(|source| Error::Read {
-            path: path.to_owned(),
-            source,
-        })?;
-        Self::decode(bytes, known)
+        Self::decode(read_bytes(path)?, known)
+    }
+
+    /// Reads a file, and uses `known` only when the file still has the same bytes. Returns
+    /// the contents, and their encoding for the next call.
+    ///
+    /// # Errors
+    ///
+    /// The errors are the same as for [`Contents::read`].
+    pub fn read_known(
+        path: &Path,
+        known: Option<&KnownEncoding>,
+    ) -> Result<(Self, KnownEncoding), Error> {
+        let bytes = read_bytes(path)?;
+        let fingerprint = Fingerprint::of(&bytes);
+        let known = known.filter(|known| known.fingerprint == fingerprint);
+        let contents = Self::decode(bytes, known.map(|known| known.encoding))?;
+        let encoding = contents.format.encoding;
+        let known = KnownEncoding {
+            encoding,
+            fingerprint,
+        };
+        Ok((contents, known))
+    }
+
+    /// Returns the encoding for a file with these contents.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unencodable`] when the encoding does not have a character, so no
+    /// file can have the contents.
+    pub fn known_encoding(&self, path: &Path) -> Result<KnownEncoding, Error> {
+        let bytes = self.bytes_for(path)?;
+        Ok(KnownEncoding::new(self.format.encoding, &bytes))
     }
 
     /// Replaces a file in one step, and keeps its permissions and its extended
@@ -247,6 +278,14 @@ impl Contents {
             temporary: name,
         })
     }
+}
+
+/// Reads the bytes of a file.
+pub(crate) fn read_bytes(path: &Path) -> Result<Vec<u8>, Error> {
+    fs::read(path).map_err(|source| Error::Read {
+        path: path.to_owned(),
+        source,
+    })
 }
 
 /// Returns an error when the user may not write a file. A locked file must not get a

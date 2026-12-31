@@ -9,7 +9,7 @@ use gpui_kit::{App, BorrowAppContext as _, Global};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use stet_core::{
-    document::{Encoding, Format, LineEnding},
+    document::{Encoding, Fingerprint, Format, KnownEncoding, LineEnding},
     library::moved,
 };
 
@@ -97,8 +97,38 @@ pub struct SavedTab {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SelectedEncoding {
     pub path: PathBuf,
+    /// The encoding, and the file that Stet last read or wrote.
+    #[serde(flatten, with = "SavedKnownEncoding")]
+    pub known: KnownEncoding,
+}
+
+/// The fields of an encoding in the settings.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "KnownEncoding")]
+struct SavedKnownEncoding {
     #[serde(with = "SavedEncoding")]
-    pub encoding: Encoding,
+    encoding: Encoding,
+    /// An older version of the app did not save the value. The encoding then has no effect.
+    #[serde(with = "SavedFingerprint", default, skip_serializing_if = "is_missing")]
+    fingerprint: Fingerprint,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Fingerprint")]
+struct SavedFingerprint(#[serde(getter = "fingerprint_text")] String);
+
+impl From<SavedFingerprint> for Fingerprint {
+    fn from(saved: SavedFingerprint) -> Self {
+        saved.0.into()
+    }
+}
+
+fn fingerprint_text(fingerprint: &Fingerprint) -> String {
+    fingerprint.as_str().to_owned()
+}
+
+fn is_missing(fingerprint: &Fingerprint) -> bool {
+    *fingerprint == Fingerprint::default()
 }
 
 /// The names of the encodings in the settings.
@@ -220,17 +250,20 @@ impl Values {
     }
 
     /// Returns the encoding that the user selected for a file.
-    pub fn selected_encoding(&self, path: &Path) -> Option<Encoding> {
-        let selected = self.encodings.iter().find(|known| known.path == path)?;
-        Some(selected.encoding)
+    pub fn selected_encoding(&self, path: &Path) -> Option<&KnownEncoding> {
+        let selected = self
+            .encodings
+            .iter()
+            .find(|selected| selected.path == path)?;
+        Some(&selected.known)
     }
 
     /// Remembers the encoding that the user selected for a file.
-    pub fn select_encoding(&mut self, path: &Path, encoding: Encoding) {
+    pub fn select_encoding(&mut self, path: &Path, known: KnownEncoding) {
         self.encodings.retain(|known| known.path != path);
         self.encodings.push(SelectedEncoding {
             path: path.to_owned(),
-            encoding,
+            known,
         });
         let outdated = self.encodings.len().saturating_sub(ENCODING_LIMIT);
         self.encodings.drain(..outdated);
@@ -385,24 +418,45 @@ mod tests {
         assert_eq!(values.folders.len(), FOLDER_LIMIT);
     }
 
+    fn known(encoding: Encoding) -> KnownEncoding {
+        KnownEncoding::new(encoding, b"text")
+    }
+
     #[test]
     fn the_app_remembers_the_last_encodings() {
         let mut values = Values::default();
         let path = |number: usize| PathBuf::from(format!("/docs/{number}.md"));
         for number in 0..ENCODING_LIMIT {
-            values.select_encoding(&path(number), Encoding::EucJp);
+            values.select_encoding(&path(number), known(Encoding::EucJp));
         }
         // The second selection for a file replaces the first one.
-        values.select_encoding(&path(0), Encoding::Utf8);
+        values.select_encoding(&path(0), known(Encoding::Utf8));
         assert_eq!(values.encodings.len(), ENCODING_LIMIT);
-        assert_eq!(values.selected_encoding(&path(0)), Some(Encoding::Utf8));
-        values.select_encoding(Path::new("/new.md"), Encoding::ShiftJis);
+        let selected = |values: &Values, number| {
+            let known = values.selected_encoding(&path(number));
+            known.map(|known| known.encoding)
+        };
+        assert_eq!(selected(&values, 0), Some(Encoding::Utf8));
+        values.select_encoding(Path::new("/new.md"), known(Encoding::ShiftJis));
         assert_eq!(values.encodings.len(), ENCODING_LIMIT);
-        assert_eq!(values.selected_encoding(&path(1)), None);
-        assert_eq!(values.selected_encoding(&path(2)), Some(Encoding::EucJp));
+        assert_eq!(selected(&values, 1), None);
+        assert_eq!(selected(&values, 2), Some(Encoding::EucJp));
 
         let text = serde_json::to_string(&values).unwrap();
         assert_eq!(Values::read(&text), (values, true));
+    }
+
+    #[test]
+    fn an_encoding_of_an_older_version_has_no_file() {
+        let text = r#"{"encodings":[{"path":"/a.md","encoding":"EucJp"}]}"#;
+        let (values, is_complete) = Values::read(text);
+        assert!(is_complete);
+        let expected = KnownEncoding {
+            encoding: Encoding::EucJp,
+            fingerprint: Fingerprint::default(),
+        };
+        let path = Path::new("/a.md");
+        assert_eq!(values.selected_encoding(path), Some(&expected));
     }
 
     #[test]
@@ -413,17 +467,19 @@ mod tests {
             ("/docs/b.md", Encoding::Utf8),
             ("/new/b.md", Encoding::ShiftJis),
         ] {
-            values.select_encoding(Path::new(path), encoding);
+            values.select_encoding(Path::new(path), known(encoding));
         }
         values.move_encodings(Path::new("/docs"), Path::new("/new"));
         values.move_encodings(Path::new("/a.md"), Path::new("/A.md"));
-        let known = values.encodings.iter();
-        let known: Vec<_> = known.map(|known| (&*known.path, known.encoding)).collect();
+        let selected = values.encodings.iter();
+        let selected: Vec<_> = selected
+            .map(|selected| (&*selected.path, selected.known.clone()))
+            .collect();
         let expected = [
-            (Path::new("/A.md"), Encoding::EucJp),
-            (Path::new("/new/b.md"), Encoding::Utf8),
+            (Path::new("/A.md"), known(Encoding::EucJp)),
+            (Path::new("/new/b.md"), known(Encoding::Utf8)),
         ];
-        assert_eq!(known, expected);
+        assert_eq!(selected, expected);
         // Another file can get the old name of a file.
         values.move_encodings(Path::new("/other.md"), Path::new("/A.md"));
         assert_eq!(values.selected_encoding(Path::new("/A.md")), None);

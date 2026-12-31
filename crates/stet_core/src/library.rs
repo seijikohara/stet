@@ -16,9 +16,9 @@
 //!    back.
 //! 7. Before the user replaces text in all files, call [`Index::replace`], show the lines,
 //!    and call [`FileReplacement::apply`]. The [`FileChange`] can undo the change.
-//! 8. When the user selects an encoding, call [`Library::set_encodings`], and pass its
-//!    result to [`Library::update`]. Without the encoding, the file is one of
-//!    [`Index::problems`].
+//! 8. When the user selects an encoding, and after each write to the file, call
+//!    [`Library::set_encodings`], and pass its result to [`Library::update`]. Without the
+//!    encoding for the current bytes, the file is one of [`Index::problems`].
 //!
 //! All paths are absolute. [`Index::root`] has no symbolic links, so its paths can
 //! differ from the path that the user chose.
@@ -109,7 +109,7 @@ impl Library {
     }
 
     /// Reads a folder. `encodings` has an effect on the files whose bytes can have several
-    /// encodings, as for [`Contents::read_as`](crate::document::Contents::read_as).
+    /// encodings, as for [`Contents::read_known`](crate::document::Contents::read_known).
     ///
     /// # Errors
     ///
@@ -177,7 +177,7 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::symlink, thread};
+    use std::{collections::HashMap, fs, os::unix::fs::symlink, thread};
 
     use super::{testing::Folder, *};
     use crate::document::{Contents, Encoding, Format};
@@ -310,10 +310,6 @@ mod tests {
     /// The bytes are also valid in Shift_JIS.
     const ROMANIAN: &str = "job: roșii [b](b.md)";
 
-    fn known(path: PathBuf, encoding: Encoding) -> Encodings {
-        Encodings::from([(path, encoding)])
-    }
-
     #[test]
     fn a_selected_encoding_adds_the_file_to_the_index() {
         let folder = Folder::new(&[("a.md", ROMANIAN), ("b.md", "")]);
@@ -323,7 +319,7 @@ mod tests {
         assert!(problems[0].is_uncertain);
 
         let path = folder.path("a.md");
-        let changed = library.set_encodings(known(path.clone(), Encoding::Utf8));
+        let changed = library.set_encodings(folder.known("a.md", Encoding::Utf8));
         assert_eq!(changed, std::slice::from_ref(&path));
         assert!(library.update(&changed, &Control::default()).unwrap());
         let index = library.index();
@@ -333,14 +329,20 @@ mod tests {
             ROMANIAN
         );
         // The same selection needs no work.
-        let changed = library.set_encodings(known(path.clone(), Encoding::Utf8));
+        let changed = library.set_encodings(folder.known("a.md", Encoding::Utf8));
         assert!(changed.is_empty());
-        // Another update keeps the selection.
-        folder.write("a.md", &format!("{ROMANIAN}!"));
+        // The selection does not belong to the text of another application.
+        let text = format!("{ROMANIAN}!");
+        folder.write("a.md", &text);
         assert!(folder.update(&library, &["a.md"]));
+        assert_eq!(library.index().problems(), problems);
+        // The application wrote the text itself.
+        let changed = library.set_encodings(folder.known("a.md", Encoding::Utf8));
+        assert_eq!(changed, std::slice::from_ref(&path));
+        assert!(library.update(&changed, &Control::default()).unwrap());
         assert_eq!(library.index().problems(), []);
 
-        let encodings = known(path.clone(), Encoding::Utf8);
+        let encodings = folder.known("a.md", Encoding::Utf8);
         let opened = Library::open_as(&folder.path(""), encodings, &Control::default()).unwrap();
         assert_eq!(*opened.index(), *library.index());
         let changed = library.set_encodings(Encodings::new());
@@ -353,7 +355,7 @@ mod tests {
     fn a_selected_encoding_has_no_effect_on_bytes_of_another_encoding() {
         let folder = Folder::new(&[("a.md", ROMANIAN)]);
         let path = folder.path("a.md");
-        let encodings = known(path.clone(), Encoding::Utf8);
+        let encodings = folder.known("a.md", Encoding::Utf8);
         let library = Library::open_as(&folder.path(""), encodings, &Control::default()).unwrap();
         // Another application writes `これはメモです。` in Shift_JIS.
         let format = Format {
@@ -369,6 +371,56 @@ mod tests {
         let file = index.file(&path).unwrap();
         assert_eq!(file.encoding, Encoding::ShiftJis);
         assert_eq!(file.page.as_ref().unwrap().text, "これはメモです。");
+    }
+
+    #[test]
+    fn a_selected_encoding_has_no_effect_on_other_bytes_that_it_accepts() {
+        const CAFE: &str = "caf\u{E9} job";
+        let folder = Folder::new(&[("a.md", ROMANIAN), ("b.md", "")]);
+        // The second text is `job: 店名` in EUC-JP, and the third one is `job: ﾈｺ` in Shift_JIS.
+        // Both are valid in UTF-8.
+        let texts = [
+            (ROMANIAN.as_bytes(), Encoding::Utf8),
+            (b"job: \xC5\xB9\xCC\xBE", Encoding::EucJp),
+            (b"job: \xC8\xBA", Encoding::ShiftJis),
+        ];
+        let path = folder.path("a.md");
+        for (bytes, encoding) in texts {
+            for (other, _) in texts.into_iter().filter(|(other, _)| *other != bytes) {
+                fs::write(&path, bytes).unwrap();
+                let library = folder.open_as("a.md", encoding);
+                let index = library.index();
+                assert_eq!(index.file(&path).unwrap().encoding, encoding);
+                let plan = |index: &Index| {
+                    let query = SearchQuery {
+                        text: "job".into(),
+                        ..SearchQuery::default()
+                    };
+                    let (unsaved, control) = (HashMap::new(), Control::default());
+                    index.replace(&query, "作業", &unsaved, &control).unwrap()
+                };
+                let files = plan(&index);
+                fs::write(&path, other).unwrap();
+                assert!(matches!(files[0].apply(), Err(Error::ChangedOnDisk(_))));
+                assert!(folder.update(&library, &["a.md"]));
+                assert!(library.index().problems()[0].is_uncertain);
+                assert_eq!(plan(&library.index()), []);
+                assert_eq!(fs::read(&path).unwrap(), other);
+                // The bytes of the selection are back.
+                fs::write(&path, bytes).unwrap();
+                assert!(folder.update(&library, &["a.md"]));
+                assert_eq!(*library.index(), *index);
+            }
+        }
+        // The new bytes decide their encoding. They are also `caf辿 job` in EUC-JP.
+        fs::write(&path, texts[1].0).unwrap();
+        let library = folder.open_as("a.md", Encoding::EucJp);
+        folder.write("a.md", CAFE);
+        assert!(folder.update(&library, &["a.md"]));
+        let index = library.index();
+        let file = index.file(&path).unwrap();
+        assert_eq!(file.encoding, Encoding::Utf8);
+        assert_eq!(file.page.as_ref().unwrap().text, CAFE);
     }
 
     #[test]

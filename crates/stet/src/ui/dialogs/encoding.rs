@@ -40,8 +40,8 @@ pub fn ask(
         let theme = cx.theme();
         let versions = previews.iter().enumerate().map(|(index, preview)| {
             let (workspace, path, target) = (workspace.clone(), path.clone(), target.clone());
-            let encoding = preview.encoding;
-            let label = encoding.label();
+            let known = preview.known.clone();
+            let label = known.encoding.label();
             v_flex()
                 .gap_2()
                 .child(
@@ -56,9 +56,10 @@ pub fn ask(
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     let (path, target) = (path.clone(), target.clone());
+                                    let known = known.clone();
                                     // The window can be closed.
                                     let _ = workspace.update(cx, |workspace, cx| {
-                                        workspace.open_file_as(path, encoding, target, window, cx);
+                                        workspace.open_file_as(path, known, target, window, cx);
                                     });
                                 }),
                         ),

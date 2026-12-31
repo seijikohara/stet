@@ -10,7 +10,7 @@ use std::{
 use super::{Destination, FileChange, FileKind, Index, Page, index::is_same_path};
 use crate::{
     Control, Error,
-    document::{Contents, Encoding, Replacement},
+    document::{Contents, Encoding, KnownEncoding, Replacement},
     markdown::Markdown,
     parallel,
 };
@@ -41,6 +41,7 @@ pub struct FileEdit {
     page: Arc<Page>,
     /// The encoding of the page.
     encoding: Encoding,
+    known: Option<KnownEncoding>,
 }
 
 /// A finished rename. [`Renamed::undo`] takes it back.
@@ -112,6 +113,7 @@ impl Index {
             replacements: self.new_targets(&file.path, page, (from, to), &after),
             page: Arc::clone(page),
             encoding: file.encoding,
+            known: file.known.clone(),
         })?;
         let uncertain = parallel::map(self.problems(), control, |problem| {
             let path = &problem.path;
@@ -220,7 +222,8 @@ impl Rename {
     pub fn apply(&self) -> Result<Renamed, RenameFailure> {
         let changes = self.edits.iter().map(|edit| {
             let text = &edit.page.text;
-            FileChange::of_file(&edit.path, text, edit.encoding, &edit.replacements)
+            let known = edit.known.as_ref();
+            FileChange::of_file(&edit.path, text, edit.encoding, known, &edit.replacements)
         });
         let changes = changes.collect::<Result<Vec<_>, _>>();
         changes
@@ -657,11 +660,15 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), NEW);
         renamed.undo().unwrap();
         assert_eq!(fs::read(&path).unwrap(), OLD);
-        // Another application saves the same text in UTF-8.
-        folder.write("a.md", "他 [b](<b.md>)");
-        let failure = plan.apply().unwrap_err();
-        assert!(matches!(failure.error, Error::ChangedOnDisk(_)));
-        assert!(failure.partial.is_none() && from.exists());
+        // Another application saves the same text in UTF-8, or the same text with another
+        // line break.
+        for bytes in ["他 [b](<b.md>)".as_bytes(), &[OLD, b"\r\n"].concat()] {
+            fs::write(&path, bytes).unwrap();
+            let failure = plan.apply().unwrap_err();
+            assert!(matches!(failure.error, Error::ChangedOnDisk(_)));
+            assert!(failure.partial.is_none() && from.exists());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
     }
 
     #[test]

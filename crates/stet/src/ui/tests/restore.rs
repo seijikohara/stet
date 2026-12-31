@@ -67,9 +67,7 @@ fn the_app_remembers_the_encoding_of_a_document(cx: &mut TestAppContext) {
     for text in texts {
         let path = scene.path(&format!("{text}.md"));
         fs::write(&path, encoded(text, Encoding::EucJp)).unwrap();
-        scene.workspace(|workspace, window, cx| {
-            workspace.open_file_as(path, Encoding::EucJp, Target::Unchanged, window, cx);
-        });
+        scene.open_as(&format!("{text}.md"), Encoding::EucJp);
     }
     let saved = serde_json::to_string(&scene.saved_tabs()).unwrap();
     let saved: Vec<SavedTab> = serde_json::from_str(&saved).unwrap();

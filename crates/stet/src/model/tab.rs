@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use stet_core::{
     Error,
-    document::{Conflict, Contents, Edit, Encoding, Format, Replacement, Selection},
+    document::{Conflict, Contents, Edit, Encoding, Format, KnownEncoding, Replacement, Selection},
     library::Page,
     statistics::Statistics,
 };
@@ -91,6 +91,8 @@ pub enum TabEvent {
     /// The app wrote the file in the encoding that the user selected with
     /// [`Tab::convert_to_utf8`]. The event [`TabEvent::Saved`] follows.
     Converted,
+    /// The user has to select the encoding of the file, which another application changed.
+    EncodingNeeded(Vec<Encoding>),
     /// The user clicked a link.
     OpenLink(stet_core::markdown::Link),
 }
@@ -101,13 +103,16 @@ pub struct Tab {
     /// The text for which all positions in this value are correct.
     text: String,
     state: SaveState,
-    /// Whether a file exists. The first save of a draft creates it.
-    has_file: bool,
+    /// The encoding of the file for the bytes that the app last read or wrote. The first save
+    /// of a draft creates the file.
+    disk: Option<KnownEncoding>,
     /// Counts the finished saves. A result from the disk is out of date when the number
     /// changed.
     saves: usize,
     needs_save: bool,
     needs_check: bool,
+    /// Whether the next comparison asks the user for an uncertain encoding.
+    asks_encoding: bool,
     /// The write that runs now, and the contents that the file gets.
     writing: Option<(Contents, Task<Result<Written, Error>>)>,
     /// The new file that waits for the end of a write.
@@ -133,11 +138,11 @@ pub struct Tab {
 impl EventEmitter<TabEvent> for Tab {}
 
 impl Tab {
-    /// Shows a document. `has_file` tells whether `contents` come from the disk.
+    /// Shows a document. `disk` is the encoding of its file, or `None` without a file.
     pub fn new(
         location: Location,
         contents: Contents,
-        has_file: bool,
+        disk: Option<KnownEncoding>,
         kept: Entity<Kept>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -186,10 +191,11 @@ impl Tab {
             editor,
             text,
             state: SaveState::Ready,
-            has_file,
+            disk,
             saves: 0,
             needs_save: false,
             needs_check: false,
+            asks_encoding: false,
             writing: None,
             next_file: None,
             waiting: Vec::new(),
@@ -243,9 +249,15 @@ impl Tab {
         self.editor.read(cx).document().format()
     }
 
-    /// Returns the encoding that the file had when the app last read or wrote it.
-    pub fn disk_encoding(&self, cx: &App) -> Encoding {
-        self.editor.read(cx).document().saved_format().encoding
+    /// Returns the encoding of the file for the bytes that the app last read or wrote. The
+    /// result is `None` without a file.
+    pub fn disk_encoding(&self) -> Option<&KnownEncoding> {
+        self.disk.as_ref()
+    }
+
+    /// Returns whether a file exists.
+    fn has_file(&self) -> bool {
+        self.disk.is_some()
     }
 
     /// Returns the places where another application changed the same text.
@@ -296,10 +308,10 @@ impl Tab {
     fn differs_from_disk(&self, cx: &App) -> bool {
         let document = self.editor.read(cx).document();
         // A new draft has no file before its first letter.
-        let is_new = self.is_draft() && !self.has_file && document.text().is_empty();
+        let is_new = self.is_draft() && !self.has_file() && document.text().is_empty();
         let has_problem = !matches!(self.state, SaveState::Ready | SaveState::Saving);
         !is_new
-            && (!self.has_file
+            && (!self.has_file()
                 || has_problem
                 || !document.conflicts().is_empty()
                 || document.is_modified())
@@ -682,13 +694,13 @@ impl Tab {
             return;
         }
         let document = self.editor.read(cx).document();
-        if self.has_file && !document.is_modified() && self.state == SaveState::Ready {
+        if self.has_file() && !document.is_modified() && self.state == SaveState::Ready {
             return;
         }
         let contents = document.contents();
-        let expected = self.has_file.then(|| document.saved_contents());
+        let expected = self.has_file().then(|| document.saved_contents());
         let path = self.path().to_owned();
-        let must_exist = self.has_file && self.state != SaveState::Missing;
+        let must_exist = self.has_file() && self.state != SaveState::Missing;
         self.state = SaveState::Saving;
         let (sender, written) = oneshot::channel();
         let writing = cx.background_spawn({
@@ -748,9 +760,24 @@ impl Tab {
     /// Repeats the operation that failed.
     pub fn try_again(&mut self, cx: &mut Context<Self>) {
         if matches!(self.state, SaveState::Unreadable(_)) {
+            self.asks_encoding = true;
             self.check_file(cx);
         } else {
             self.save(cx);
+        }
+    }
+
+    /// Reads the file again in the encoding that the user selected.
+    pub fn select_encoding(&mut self, known: KnownEncoding, cx: &mut Context<Self>) {
+        self.disk = Some(known);
+        self.check_file(cx);
+    }
+
+    /// Records that a command of the app replaced the file with the encoding `old`. Another
+    /// encoding belongs to a later version of the file.
+    pub fn follow_change(&mut self, old: &KnownEncoding, new: &KnownEncoding) {
+        if self.disk.as_ref() == Some(old) {
+            self.disk = Some(new.clone());
         }
     }
 
@@ -834,7 +861,7 @@ impl Tab {
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok(Written::Complete) => self.confirm_save(contents, cx),
+            Ok(Written::Complete(known)) => self.confirm_save(contents, known, cx),
             Ok(Written::Missing) => {
                 self.state = SaveState::Missing;
                 self.needs_save = false;
@@ -858,12 +885,13 @@ impl Tab {
     }
 
     /// Records that the file has these contents.
-    fn confirm_save(&mut self, contents: Contents, cx: &mut Context<Self>) {
+    fn confirm_save(&mut self, contents: Contents, known: KnownEncoding, cx: &mut Context<Self>) {
         self.state = SaveState::Ready;
-        self.has_file = true;
-        if contents.format.encoding != self.disk_encoding(cx) {
+        let old = self.editor.read(cx).document().saved_format().encoding;
+        if known.encoding != old {
             cx.emit(TabEvent::Converted);
         }
+        self.disk = Some(known);
         self.editor
             .update(cx, |editor, cx| editor.mark_saved(contents, cx));
         // The user can type during a write. A waiting command needs the complete text.
@@ -890,14 +918,14 @@ impl Tab {
     /// Compares the document with its file, and adds the changes of other applications.
     pub fn check_file(&mut self, cx: &mut Context<Self>) {
         self.needs_check = self.state == SaveState::Saving;
-        if !self.has_file || self.needs_check {
+        if !self.has_file() || self.needs_check {
             return;
         }
         let saves = self.saves;
         let path = self.path().to_owned();
-        let saved = self.editor.read(cx).document().saved_contents();
-        let encoding = saved.format.encoding;
-        let reading = cx.background_spawn(async move { Contents::read_as(&path, Some(encoding)) });
+        let known = self.disk.clone();
+        let reading =
+            cx.background_spawn(async move { Contents::read_known(&path, known.as_ref()) });
         cx.spawn(async move |this, cx| {
             let result = reading.await;
             let _ = this.update(cx, |this, cx| {
@@ -917,16 +945,24 @@ impl Tab {
         self.editor.read(cx).document().marked().is_some()
     }
 
-    fn finish_check(&mut self, result: Result<Contents, Error>, cx: &mut Context<Self>) {
+    fn finish_check(
+        &mut self,
+        result: Result<(Contents, KnownEncoding), Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let asks_encoding = std::mem::take(&mut self.asks_encoding);
         match result {
             // The input method would insert its text again after a merge.
             Ok(_) if self.is_composing(cx) => self.needs_check = true,
-            Ok(disk) => {
+            Ok((disk, known)) => {
+                self.disk = Some(known);
                 if matches!(self.state, SaveState::Missing | SaveState::Unreadable(_)) {
                     self.state = SaveState::Ready;
                     self.needs_save |= self.saves_automatically(cx);
                 }
-                if disk != self.editor.read(cx).document().saved_contents() {
+                let saved = self.editor.read(cx).document().saved_contents();
+                // The same bytes have another text in another encoding.
+                if disk != saved || disk.format.encoding != saved.format.encoding {
                     self.editor.update(cx, |editor, cx| editor.merge(disk, cx));
                 }
                 if std::mem::take(&mut self.needs_save) && self.conflicts(cx).is_empty() {
@@ -940,6 +976,11 @@ impl Tab {
             Err(error) => {
                 self.state = SaveState::Unreadable(error.to_string().into());
                 self.needs_save = false;
+                if let Error::UncertainEncoding(encodings) = error
+                    && asks_encoding
+                {
+                    cx.emit(TabEvent::EncodingNeeded(encodings));
+                }
             }
         }
         self.answer(cx);
@@ -976,15 +1017,15 @@ impl Tab {
         let previous = std::mem::replace(&mut self.state, SaveState::Saving);
         let writing = cx.background_spawn({
             let (path, contents) = (path.clone(), contents.clone());
-            async move { write(&path, &contents, None, false) }
+            async move { write_file(&path, &contents, None) }
         });
         cx.spawn(async move |this, cx| {
             let result = writing.await;
             let _ = this.update(cx, |this, cx| {
                 let result = match result {
-                    Ok(_) => {
+                    Ok(known) => {
                         this.set_file(path, cx);
-                        this.confirm_save(contents, cx);
+                        this.confirm_save(contents, known, cx);
                         Ok(())
                     }
                     Err(error) => {
@@ -1083,7 +1124,7 @@ impl Location {
 
 /// The result of a save without an error.
 enum Written {
-    Complete,
+    Complete(KnownEncoding),
     /// The file is gone. The user decides whether the app creates it again.
     Missing,
 }
@@ -1097,14 +1138,23 @@ fn write(
     if must_exist && !path.exists() {
         return Ok(Written::Missing);
     }
-    if let Some(folder) = path.parent().filter(|_| !must_exist) {
+    write_file(path, contents, expected).map(Written::Complete)
+}
+
+/// Writes a file, and creates its folder. Returns the encoding for the new bytes.
+fn write_file(
+    path: &Path,
+    contents: &Contents,
+    expected: Option<&Contents>,
+) -> Result<KnownEncoding, Error> {
+    if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(|source| Error::Write {
             path: path.to_owned(),
             source,
         })?;
     }
     contents.write(path, expected)?;
-    Ok(Written::Complete)
+    contents.known_encoding(path)
 }
 
 /// Deletes a draft. A draft that never had text has no file.

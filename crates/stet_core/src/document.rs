@@ -6,6 +6,7 @@ mod contents;
 mod edit;
 mod encoding;
 mod history;
+mod known;
 mod merge;
 #[cfg(test)]
 mod random;
@@ -14,12 +15,14 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
+pub(crate) use self::contents::read_bytes;
 pub use self::{
     body::LineEnding,
     conflict::Conflict,
     contents::{Contents, Format, TEMPORARY_PREFIX},
     edit::{Edit, Replacement, Selection},
     encoding::Encoding,
+    known::{Fingerprint, KnownEncoding},
 };
 use self::{
     conflict::Tracked,

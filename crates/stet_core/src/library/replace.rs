@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     Control, Error,
-    document::{Contents, Document, Edit, Encoding, Replacement, Selection},
+    document::{Contents, Document, Edit, Encoding, KnownEncoding, Replacement, Selection},
     parallel,
 };
 
@@ -24,6 +24,7 @@ pub struct FileReplacement {
     text: String,
     /// The encoding of the text. The new texts have only its signs.
     encoding: Encoding,
+    known: Option<KnownEncoding>,
 }
 
 impl Index {
@@ -46,7 +47,8 @@ impl Index {
     ) -> Result<Vec<FileReplacement>, Error> {
         let patterns = Patterns::new(query)?;
         let files = parallel::map(&self.files_with_pages(), control, |(file, page)| {
-            let (text, encoding) = unsaved.get(&file.path).map_or_else(
+            let unsaved = unsaved.get(&file.path);
+            let (text, encoding) = unsaved.map_or_else(
                 || (page.text.as_str(), file.encoding),
                 |contents| (contents.text(), contents.format.encoding),
             );
@@ -63,12 +65,19 @@ impl Index {
             }
             let after = replaced(text, &replacements);
             let ranges: Vec<_> = new_ranges(&replacements).collect();
+            let known = match unsaved {
+                // The application can save the document before the replacement. A document that
+                // it cannot save changes only in its editor.
+                Some(contents) => contents.known_encoding(&file.path).ok(),
+                None => file.known.clone(),
+            };
             Some(FileReplacement {
                 path: Arc::clone(&file.path),
                 excerpts: excerpt::excerpts(&after, &ranges),
                 replacements,
                 text: text.to_owned(),
                 encoding,
+                known,
             })
         })?;
         Ok(files.into_iter().flatten().collect())
@@ -111,8 +120,13 @@ impl FileReplacement {
     /// Returns [`Error::ChangedOnDisk`] when the text or the encoding of the file differs
     /// from the one of the search, and the errors of [`FileChange::apply`].
     pub fn apply(&self) -> Result<FileChange, Error> {
-        let change =
-            FileChange::of_file(&self.path, &self.text, self.encoding, &self.replacements)?;
+        let change = FileChange::of_file(
+            &self.path,
+            &self.text,
+            self.encoding,
+            self.known.as_ref(),
+            &self.replacements,
+        )?;
         change.apply()?;
         Ok(change)
     }
@@ -314,6 +328,22 @@ mod tests {
         document = Document::new(Contents::read_as(&path, Some(Encoding::EucJp)).unwrap());
         assert_eq!(document.format().encoding, Encoding::Utf8);
         assert!(file.edit(&document).is_none());
+    }
+
+    #[test]
+    fn a_save_after_the_search_keeps_the_selected_encoding() {
+        let folder = Folder::new(&[("a.md", "")]);
+        let path = folder.path("a.md");
+        let index = folder.open().index();
+        // The bytes are also valid in EUC-JP.
+        let mut contents = Contents::new("job ｶﾀｶﾅ､ｶﾀｶﾅ｡", Format::default());
+        contents.format.encoding = Encoding::ShiftJis;
+        let unsaved = HashMap::from([(Arc::from(path.as_path()), contents.clone())]);
+        let files = index.replace(&query("job"), "作業", &unsaved, &Control::default());
+        contents.write(&path, None).unwrap();
+        files.unwrap()[0].apply().unwrap();
+        let expected = shift_jis("作業 ｶﾀｶﾅ､ｶﾀｶﾅ｡");
+        assert_eq!(fs::read(&path).unwrap(), expected);
     }
 
     #[test]

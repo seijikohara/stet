@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{
     Error,
-    document::{Contents, Document, Edit, Encoding, Replacement},
+    document::{Contents, Document, Edit, Encoding, KnownEncoding, Replacement, read_bytes},
 };
 
 /// A change of one file, with the contents before it and after it.
@@ -39,19 +39,37 @@ impl FileChange {
     }
 
     /// Returns the change of a file that still has the text and the encoding of the index.
-    /// The function does not write the file. Its error is [`Error::ChangedOnDisk`] when one
-    /// of them differs, because a new text in the wrong encoding damages the file.
+    /// `known` is the value that decided the encoding, or `None` when the bytes did.
+    ///
+    /// The function does not write the file. Its error is [`Error::ChangedOnDisk`] when the
+    /// file differs, because a new text in the wrong encoding damages the file.
     pub(super) fn of_file(
         path: &Path,
         text: &str,
         encoding: Encoding,
+        known: Option<&KnownEncoding>,
         replacements: &[Replacement],
     ) -> Result<Self, Error> {
-        let old = Contents::read_as(path, Some(encoding))?;
+        let bytes = read_bytes(path)?;
+        if known.is_some_and(|known| !known.is_for(&bytes)) {
+            return Err(Error::ChangedOnDisk(path.to_owned()));
+        }
+        let old = Contents::decode(bytes, known.map(|known| known.encoding))?;
         if old.text() != text || old.format.encoding != encoding {
             return Err(Error::ChangedOnDisk(path.to_owned()));
         }
         Ok(Self::new(path.to_owned(), old, replacements))
+    }
+
+    /// Returns the encoding of the file before the change, and the one after it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unencodable`] when no file can have the contents. After
+    /// [`FileChange::apply`], the function has no error.
+    pub fn known_encodings(&self) -> Result<(KnownEncoding, KnownEncoding), Error> {
+        let known = |contents: &Contents| contents.known_encoding(&self.path);
+        Ok((known(&self.old)?, known(&self.new)?))
     }
 
     /// Returns the change that takes this one back.
@@ -102,8 +120,7 @@ impl FileChange {
     }
 
     fn expect(&self, contents: &Contents) -> Result<(), Error> {
-        let encoding = contents.format.encoding;
-        if Contents::read_as(&self.path, Some(encoding))? == *contents {
+        if read_bytes(&self.path)? == contents.bytes_for(&self.path)? {
             Ok(())
         } else {
             Err(Error::ChangedOnDisk(self.path.clone()))

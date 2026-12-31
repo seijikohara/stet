@@ -6914,6 +6914,7 @@ dependencies = [
  "memchr",
  "pulldown-cmark",
  "regex",
+ "sha2",
  "strsim",
  "tempfile",
  "thiserror 2.0.27",

@@ -468,7 +468,9 @@ Click **Open as …** next to the correct text.
 - **One or two characters:** Stet opens some short texts as UTF-8 without a question, because the bytes are letters of European languages. In EUC-JP, `他` has the bytes of `¾`, and in Shift_JIS, `ﾅｼ` has the bytes of `ż`.
 - **Rare letters in UTF-8:** Stet can also ask about a file in UTF-8, such as a short text with `ș`. Click **Open as UTF-8**.
 - **Folder:** The folder search, a replacement in the folder, and the correction of links include an uncertain file only after you select its encoding.
-- **Selected encoding:** Stet remembers the encoding of the last 500 files that you selected an encoding for, or converted to UTF-8. If a file does not match the selected encoding, Stet finds the encoding again.
+- **Selected encoding:** Stet remembers the encoding of the last 500 files that you selected an encoding for, or converted to UTF-8. The selection stays valid when Stet changes the file.
+- **Changes by another app:** If another app changes the file, Stet finds the encoding again. If the new bytes do not decide the encoding, Stet asks again when you open the file.
+- **Open document:** If another app changes the file of an open document, and the encoding is then uncertain, Stet keeps your text and shows a message. Click **Try again**, and select the encoding.
 - **Wrong selection:** To correct a selection, close the document, and open the document again. Stet asks again while the encoding is uncertain.
 
 #### Write in Shift_JIS or EUC-JP
@@ -596,7 +598,7 @@ Stet follows the light or dark appearance of macOS.
 | --- | --- |
 | Drafts | `~/Library/Application Support/Stet/Drafts` |
 | The kept places, with the sentence and the path of the file | `~/Library/Application Support/Stet/kept.json` |
-| The settings, the last folders and documents, the selected encodings with the path of each file, and the position of the window | `~/Library/Preferences/io.github.seijikohara.stet.plist` |
+| The settings, the last folders and documents, the selected encodings with the path and a checksum of each file, and the position of the window | `~/Library/Preferences/io.github.seijikohara.stet.plist` |
 
 - **Damaged file:** If Stet cannot read a part of `kept.json`, Stet uses the rest, and keeps the original as `kept-unreadable.json`.
 - **Network:** Stet does not use the network, and does not load images from the Internet. Stet passes external links to your web browser or another app.
@@ -607,7 +609,7 @@ Stet follows the light or dark appearance of macOS.
 | Problem or message | Solution |
 | --- | --- |
 | **Stet does not know the encoding of the file** | Convert the file to UTF-8 in another editor, and open the file again. |
-| **Stet is not sure about the encoding of the file** | Open the file, and [select the correct text](#select-an-uncertain-encoding). The folder search then includes the file. |
+| **Stet is not sure about the encoding of the file** | Open the file, and [select the correct text](#select-an-uncertain-encoding). The folder search then includes the file. If the document is open, click **Try again**. |
 | **… has no character …** | Click **Convert to UTF-8**, or remove the character. |
 | **Stet cannot save …** | Read the reason in the message. Correct the permissions or free some space, and click **Try again**. |
 | **Stet cannot read …** | Correct the permissions of the file, and click **Try again**. To keep the text in another file, click **Save as…**. |

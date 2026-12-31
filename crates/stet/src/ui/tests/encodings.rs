@@ -1,6 +1,6 @@
 //! Documents with another encoding than UTF-8.
 
-use stet_core::document::{Contents, Encoding, Format};
+use stet_core::document::{Contents, Encoding, Format, KnownEncoding};
 
 use super::*;
 use crate::format;
@@ -30,6 +30,17 @@ impl Scene<'_> {
         fs::write(&path, bytes).unwrap();
         self.workspace(|workspace, window, cx| {
             workspace.open_file(path, Target::Unchanged, window, cx);
+        });
+    }
+
+    /// Opens a file in the encoding that the user selected.
+    pub(super) fn open_as(&mut self, name: &str, encoding: Encoding) {
+        let (path, known) = (
+            self.path(name),
+            KnownEncoding::new(encoding, &self.bytes(name)),
+        );
+        self.workspace(|workspace, window, cx| {
+            workspace.open_file_as(path, known, Target::Unchanged, window, cx);
         });
     }
 
@@ -215,10 +226,16 @@ fn the_user_selects_an_uncertain_encoding(cx: &mut TestAppContext) {
     assert_eq!(scene.text(), "あ");
     scene.input("い");
     assert_eq!(scene.bytes("a.md"), encoded("いあ", Encoding::EucJp));
-    // The app remembers the answer when another application changes the file.
+    // The answer stays while the file has the bytes of the app.
+    scene.press("cmd-r");
+    assert_eq!(scene.text(), "いあ");
+    assert_eq!(scene.tab(|tab, _| tab.state().clone()), SaveState::Ready);
+    // The app asks again after another application changes the file.
     fs::write(scene.path("a.md"), &bytes).unwrap();
     let tab = scene.workspace(|workspace, _, _| workspace.active().unwrap().clone());
     scene.act(|_, cx| tab.update(cx, Tab::check_file));
+    scene.click("save-again");
+    scene.click(("encoding", 0_usize));
     assert_eq!(scene.text(), "あ");
 }
 
@@ -253,13 +270,14 @@ fn half_width_katakana_do_not_become_kanji(cx: &mut TestAppContext) {
     scene.click(("encoding", 1_usize));
     assert_eq!(scene.text(), HALF_WIDTH);
     // The selected encoding stays, although EUC-JP can also read the file.
-    let twice = HALF_WIDTH.repeat(2);
-    fs::write(scene.path("a.md"), encoded(&twice, Encoding::ShiftJis)).unwrap();
+    scene.input("ｱ");
     scene.press("cmd-r");
-    assert_eq!(scene.text(), twice);
+    let text = format!("ｱ{HALF_WIDTH}");
+    assert_eq!(scene.text(), text);
+    assert_eq!(scene.bytes("a.md"), encoded(&text, Encoding::ShiftJis));
     scene.input("は");
-    let expected = encoded(&format!("は{twice}"), Encoding::ShiftJis);
-    assert_eq!(scene.bytes("a.md"), expected);
+    let text = format!("ｱは{HALF_WIDTH}");
+    assert_eq!(scene.bytes("a.md"), encoded(&text, Encoding::ShiftJis));
 }
 
 #[gpui_kit::test]
@@ -386,10 +404,7 @@ fn a_new_text_replaces_the_selection_for_its_file(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("b.md", "¾ job\n")]);
     let (old, new) = (scene.path("a.md"), scene.path("b.md"));
     fs::write(&old, encoded("他 job\n", Encoding::EucJp)).unwrap();
-    scene.workspace(|workspace, window, cx| {
-        let path = old.clone();
-        workspace.open_file_as(path, Encoding::EucJp, Target::Unchanged, window, cx);
-    });
+    scene.open_as("a.md", Encoding::EucJp);
     assert_eq!(scene.text(), "他 job\n");
     scene.dispatch(actions::CloseTab);
     // The user agrees to replace the file.
@@ -411,7 +426,7 @@ fn the_app_forgets_the_encodings_of_files_that_are_gone(cx: &mut TestAppContext)
     let paths = [scene.path("a.md"), scene.path("b.md")];
     scene.change(|values| {
         for path in &paths {
-            values.select_encoding(path, Encoding::Utf8);
+            values.select_encoding(path, KnownEncoding::new(Encoding::Utf8, b""));
         }
     });
     fs::remove_file(&paths[0]).unwrap();
@@ -452,4 +467,173 @@ fn the_search_names_the_number_of_the_other_documents(cx: &mut TestAppContext) {
     scene.press("shift-cmd-f");
     assert_eq!(omission(&mut scene), None, "after the selection");
     scene.act(|window, _| assert!(window.try_find("replace-in-folder").is_some()));
+}
+
+/// Texts whose bytes are also valid in UTF-8, where they are rare letters.
+const SHORT_TEXTS: [(&[u8], Encoding); 2] = [
+    // `job: 店名` in EUC-JP.
+    (b"job: \xC5\xB9\xCC\xBE\n", Encoding::EucJp),
+    // `job: ﾈｺ` in Shift_JIS.
+    (b"job: \xC8\xBA\n", Encoding::ShiftJis),
+];
+/// `café job` in UTF-8, whose bytes are `caf辿 job` in EUC-JP.
+const CAFE: &[u8] = b"caf\xC3\xA9 job\n";
+/// `café 作業` in UTF-8.
+const CAFE_TASK: &[u8] = b"caf\xC3\xA9 \xE4\xBD\x9C\xE6\xA5\xAD\n";
+
+#[gpui_kit::test]
+fn a_file_that_another_app_converts_after_the_selection_stays(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("a.md", ROMANIAN), ("z.md", "job\n")]);
+    scene.open("a.md", "job");
+    scene.click(("encoding", ROMANIAN_CHOICE));
+    scene.dispatch(actions::CloseTab);
+    assert!(scene.problems().is_empty());
+    let reports = scene.reports();
+    for (bytes, encoding) in SHORT_TEXTS {
+        // The search reads the new bytes.
+        fs::write(scene.path("a.md"), bytes).unwrap();
+        scene.press("cmd-r");
+        assert_eq!(scene.problems(), ["a.md"], "{encoding:?}");
+        assert_eq!(scene.replace_and_undo("a.md", "作業"), bytes);
+        assert!(reports.borrow()[0].contains("a.md can have several encodings"));
+        reports.borrow_mut().clear();
+        // Another app writes the file after the search.
+        write(&scene.path("a.md"), ROMANIAN);
+        scene.press("cmd-r");
+        assert!(scene.problems().is_empty(), "{encoding:?}");
+        scene.prepare_replacement("job", "作業");
+        fs::write(scene.path("a.md"), bytes).unwrap();
+        scene.click("replace");
+        assert_eq!(scene.bytes("a.md"), bytes);
+        assert!(reports.borrow()[0].contains("a.md changed after the search"));
+        scene.dispatch(actions::UndoFileChanges);
+        reports.borrow_mut().clear();
+    }
+}
+
+#[gpui_kit::test]
+fn a_file_that_becomes_utf_8_after_the_selection_changes_in_utf_8(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    scene.open_bytes("a.md", SHORT_TEXTS[0].0);
+    scene.click(("encoding", 1_usize));
+    assert_eq!(scene.text(), "job: 店名\n");
+    scene.dispatch(actions::CloseTab);
+    fs::write(scene.path("a.md"), CAFE).unwrap();
+    scene.press("cmd-r");
+    assert_eq!(scene.replace_and_undo("a.md", "作業"), CAFE_TASK);
+    assert_eq!(scene.bytes("a.md"), CAFE);
+    scene.open_bytes("a.md", CAFE);
+    assert!(!scene.asks());
+    assert_eq!(scene.text(), "café job\n");
+    assert_eq!(scene.encoding(), Encoding::Utf8);
+}
+
+#[gpui_kit::test]
+fn a_file_without_japanese_text_gets_utf_8_after_a_change(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    for (name, text) in [("a.md", ""), ("b.md", "job\n")] {
+        scene.open_bytes(name, SHORT_TEXTS[0].0);
+        scene.click(("encoding", 1_usize));
+        scene.dispatch(actions::CloseTab);
+        scene.open_bytes(name, text.as_bytes());
+        assert_eq!(scene.encoding(), Encoding::Utf8, "{text}");
+        scene.input("作業 ");
+        assert_eq!(scene.read(name), format!("作業 {text}"));
+        scene.dispatch(actions::CloseTab);
+    }
+}
+
+#[gpui_kit::test]
+fn an_open_document_asks_after_another_app_converts_its_file(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("a.md", ROMANIAN), ("z.md", "job\n")]);
+    scene.open("a.md", "job");
+    scene.click(("encoding", ROMANIAN_CHOICE));
+    let (bytes, encoding) = SHORT_TEXTS[0];
+    fs::write(scene.path("a.md"), bytes).unwrap();
+    scene.press("cmd-r");
+    let state = scene.tab(|tab, _| tab.state().clone());
+    assert!(matches!(state, SaveState::Unreadable(_)), "{state:?}");
+    assert_eq!(scene.text(), ROMANIAN);
+    assert_eq!(scene.problems(), ["a.md"]);
+    assert_eq!(scene.replace_and_undo("a.md", "作業"), bytes);
+    // The button and the list of the files ask for the encoding.
+    scene.workspace({
+        let path = scene.path("a.md");
+        move |workspace, window, cx| workspace.open_file(path, Target::Unchanged, window, cx)
+    });
+    assert!(scene.asks());
+    scene.click("cancel");
+    scene.click("save-again");
+    assert!(scene.asks());
+    scene.click(("encoding", 1_usize));
+    assert_eq!(scene.text(), "job: 店名\n");
+    assert_eq!(scene.encoding(), encoding);
+    assert!(!scene.tab(Tab::is_modified));
+    assert!(scene.problems().is_empty());
+    let replaced = scene.replace_and_undo("a.md", "作業");
+    // `作業: 店名` in EUC-JP.
+    assert_eq!(replaced, b"\xBA\xEE\xB6\xC8: \xC5\xB9\xCC\xBE\n");
+    assert_eq!(scene.text(), "job: 店名\n");
+    assert_eq!(scene.bytes("a.md"), bytes);
+}
+
+#[gpui_kit::test]
+fn a_rename_keeps_the_links_that_another_app_converts(cx: &mut TestAppContext) {
+    // `店名 [b](b.md)` in EUC-JP.
+    const LINK: &[u8] = b"\xC5\xB9\xCC\xBE [b](b.md)\n";
+    let mut scene = Scene::new(cx, &[("a.md", ROMANIAN), ("b.md", "Two.\n")]);
+    scene.open("a.md", "job");
+    scene.click(("encoding", ROMANIAN_CHOICE));
+    scene.dispatch(actions::CloseTab);
+    let (from, to) = (scene.path("b.md"), scene.path("作業.md"));
+    let rename = |scene: &mut Scene<'_>| {
+        scene.workspace(|workspace, window, cx| {
+            let index = workspace.index().unwrap();
+            let plan = index.rename(&from, &to, &stet_core::Control::default());
+            workspace.rename(plan.unwrap(), window, cx);
+        });
+    };
+    // Without a new index, the app stops the rename.
+    fs::write(scene.path("a.md"), LINK).unwrap();
+    rename(&mut scene);
+    assert_eq!(scene.bytes("a.md"), LINK);
+    assert!(from.exists() && !to.exists());
+    // With a new index, the app names the page.
+    scene.press("cmd-r");
+    let reports = scene.reports();
+    rename(&mut scene);
+    assert_eq!(scene.bytes("a.md"), LINK);
+    assert!(to.exists());
+    assert!(reports.borrow()[0].contains("a.md can have several encodings"));
+}
+
+#[gpui_kit::test]
+fn the_app_asks_again_after_a_change_during_the_question(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("a.md", ROMANIAN)]);
+    scene.open("a.md", "job");
+    fs::write(scene.path("a.md"), SHORT_TEXTS[0].0).unwrap();
+    scene.click(("encoding", ROMANIAN_CHOICE));
+    assert!(scene.names().is_empty());
+    assert!(scene.asks());
+    scene.click(("encoding", 1_usize));
+    assert_eq!(scene.text(), "job: 店名\n");
+}
+
+#[gpui_kit::test]
+fn a_selection_of_an_older_version_has_no_effect(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("a.md", ROMANIAN)]);
+    let known = KnownEncoding {
+        encoding: Encoding::Utf8,
+        ..KnownEncoding::default()
+    };
+    let path = scene.path("a.md");
+    scene.change(|values| values.select_encoding(&path, known));
+    scene.quit_at_once();
+    scene.start();
+    scene.finish_start();
+    assert_eq!(scene.problems(), ["a.md"]);
+    scene.open("a.md", "job");
+    scene.click(("encoding", ROMANIAN_CHOICE));
+    scene.dispatch(actions::CloseTab);
+    assert!(scene.problems().is_empty());
 }

@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     Control, Error,
-    document::{Contents, Encoding},
+    document::{Contents, Encoding, KnownEncoding, read_bytes},
     markdown::Markdown,
     parallel,
 };
@@ -69,6 +69,9 @@ pub struct File {
     pub page: Option<Arc<Page>>,
     /// The encoding of the page.
     pub encoding: Encoding,
+    /// The entry of [`Encodings`] that decided the encoding. The value is `None` when the
+    /// bytes of the file decide the same encoding on their own.
+    pub(super) known: Option<KnownEncoding>,
     stamp: Stamp,
 }
 
@@ -82,7 +85,10 @@ struct Stamp {
 impl PartialEq for File {
     /// A file that an application wrote again without a change is equal.
     fn eq(&self, other: &Self) -> bool {
-        self.path == other.path && self.page == other.page && self.encoding == other.encoding
+        self.path == other.path
+            && self.page == other.page
+            && self.encoding == other.encoding
+            && self.known == other.known
     }
 }
 
@@ -127,8 +133,9 @@ pub struct TagCount {
 }
 
 /// The encodings that the application knows for some files. The bytes of a file do not
-/// always decide its encoding.
-pub type Encodings = HashMap<PathBuf, Encoding>;
+/// always decide its encoding. An entry has no effect after another application changed the
+/// file.
+pub type Encodings = HashMap<PathBuf, KnownEncoding>;
 
 /// The files of a folder at one time.
 ///
@@ -261,7 +268,7 @@ impl Index {
         let read = parallel::map(&found, control, |found| {
             // The time of the file can have too little precision for two fast changes.
             let is_exact = changed.contains(&found.path);
-            self.read_file(found, encodings.get(&found.path).copied(), is_exact)
+            self.read_file(found, encodings.get(&found.path), is_exact)
         })?;
 
         let mut files = self.files.clone();
@@ -318,7 +325,7 @@ impl Index {
     fn read_file(
         &self,
         found: &Found,
-        known: Option<Encoding>,
+        known: Option<&KnownEncoding>,
         is_changed: bool,
     ) -> (File, Option<Problem>) {
         let kind = FileKind::of(&found.path);
@@ -327,6 +334,7 @@ impl Index {
             kind,
             page: None,
             encoding: Encoding::default(),
+            known: None,
             stamp: Stamp::default(),
         };
         if kind != FileKind::Markdown || found.is_link {
@@ -348,11 +356,13 @@ impl Index {
         {
             file.page = Some(Arc::clone(page));
             file.encoding = old.encoding;
+            file.known.clone_from(&old.known);
             return (file, None);
         }
-        match Contents::read_as(&found.path, known) {
-            Ok(contents) => {
+        match read(&found.path, known) {
+            Ok((contents, known)) => {
                 file.encoding = contents.format.encoding;
+                file.known = known;
                 file.page = Some(match old {
                     Some((_, page)) if page.text == contents.text() => Arc::clone(page),
                     _ => {
@@ -535,6 +545,25 @@ impl Index {
             .map(|(path, _)| Arc::clone(path))
             .collect()
     }
+}
+
+/// Reads a file. The second result is `known` if the function needed it for the encoding.
+fn read(
+    path: &Path,
+    known: Option<&KnownEncoding>,
+) -> Result<(Contents, Option<KnownEncoding>), Error> {
+    let bytes = read_bytes(path)?;
+    let Some(known) = known else {
+        return Ok((Contents::decode(bytes, None)?, None));
+    };
+    let found = Contents::decode(bytes.clone(), None);
+    let is_same = |contents: &Contents| contents.format.encoding == known.encoding;
+    // The fingerprint of a long file needs some time.
+    if found.as_ref().is_ok_and(is_same) || !known.is_for(&bytes) {
+        return Ok((found?, None));
+    }
+    let contents = Contents::decode(bytes, Some(known.encoding))?;
+    Ok((contents, Some(known.clone())))
 }
 
 fn tag_key(name: &str) -> String {
