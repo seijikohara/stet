@@ -13,7 +13,7 @@ use tempfile::TempPath;
 use super::{
     body::{Body, LineEnding},
     edit::Replacement,
-    encoding::{self, Encoding},
+    encoding::{self, Encoding, Hint},
     known::{Fingerprint, KnownEncoding},
 };
 use crate::Error;
@@ -82,12 +82,13 @@ impl Contents {
     /// Returns [`Error::UnknownEncoding`] when Stet cannot write the same bytes again,
     /// and [`Error::UncertainEncoding`] when the user has to select an encoding.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, Error> {
-        Self::decode(bytes, None)
+        Self::decode(bytes, Hint::None)
     }
 
-    /// Finds the encoding of the bytes as [`Contents::read_as`] does.
-    pub(crate) fn decode(bytes: Vec<u8>, known: Option<Encoding>) -> Result<Self, Error> {
-        let decoded = encoding::decode(bytes, known)?;
+    /// Finds the encoding of the bytes as [`Contents::from_bytes`] does, with the help of
+    /// `hint`.
+    pub(crate) fn decode(bytes: Vec<u8>, hint: Hint) -> Result<Self, Error> {
+        let decoded = encoding::decode(bytes, hint)?;
         let body = Body::parse(decoded.text);
         Ok(Self {
             format: Format {
@@ -149,23 +150,25 @@ impl Contents {
     ///
     /// The errors are the same as for [`Contents::read`].
     pub fn read_as(path: &Path, known: Option<Encoding>) -> Result<Self, Error> {
-        Self::decode(read_bytes(path)?, known)
+        Self::decode(read_bytes(path)?, known.map_or(Hint::None, Hint::Known))
     }
 
-    /// Reads a file, and uses `known` only when the file still has the same bytes. Returns
-    /// the contents, and their encoding for the next call.
+    /// Reads a file. `known` decides the encoding only when the file still has the same bytes.
+    /// Returns the contents, and their encoding for the next call.
     ///
     /// # Errors
     ///
-    /// The errors are the same as for [`Contents::read`].
+    /// The errors are the same as for [`Contents::read`]. The function also returns
+    /// [`Error::UncertainEncoding`] when another application changed the file, and the new
+    /// bytes are valid in UTF-8 and in the Japanese encoding of `known`.
     pub fn read_known(
         path: &Path,
         known: Option<&KnownEncoding>,
     ) -> Result<(Self, KnownEncoding), Error> {
         let bytes = read_bytes(path)?;
         let fingerprint = Fingerprint::of(&bytes);
-        let known = known.filter(|known| known.fingerprint == fingerprint);
-        let contents = Self::decode(bytes, known.map(|known| known.encoding))?;
+        let hint = known.map_or(Hint::None, |known| known.hint(&fingerprint));
+        let contents = Self::decode(bytes, hint)?;
         let encoding = contents.format.encoding;
         let known = KnownEncoding {
             encoding,
@@ -183,6 +186,20 @@ impl Contents {
     pub fn known_encoding(&self, path: &Path) -> Result<KnownEncoding, Error> {
         let bytes = self.bytes_for(path)?;
         Ok(KnownEncoding::new(self.format.encoding, &bytes))
+    }
+
+    /// Returns whether [`Contents::read`] would not find the encoding of a file with these
+    /// contents. The application then has to remember [`Contents::known_encoding`].
+    pub fn hides_encoding(&self) -> bool {
+        // The bytes of these characters are the same in all encodings without a mark.
+        if self.text().is_ascii() {
+            return false;
+        }
+        let Ok(bytes) = self.to_bytes() else {
+            return false;
+        };
+        let found = Self::from_bytes(bytes);
+        !found.is_ok_and(|found| found.format.encoding == self.format.encoding)
     }
 
     /// Replaces a file in one step, and keeps its permissions and its extended

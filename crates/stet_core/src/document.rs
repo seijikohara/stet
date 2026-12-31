@@ -15,7 +15,6 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
-pub(crate) use self::contents::read_bytes;
 pub use self::{
     body::LineEnding,
     conflict::Conflict,
@@ -29,6 +28,7 @@ use self::{
     history::{History, Origin},
     merge::{conversion, merge},
 };
+pub(crate) use self::{contents::read_bytes, encoding::Hint};
 use crate::text;
 
 /// A movement of the insertion point that does not depend on the layout.

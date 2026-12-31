@@ -58,6 +58,18 @@ pub enum Encoding {
     EucJp,
 }
 
+/// The information of the application about the encoding of a file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Hint {
+    /// The application has no information.
+    #[default]
+    None,
+    /// The encoding belongs to the same bytes.
+    Known(Encoding),
+    /// The file had the encoding before another application changed the bytes.
+    Earlier(Encoding),
+}
+
 /// The characters of a file, and the way to write them again.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Decoded {
@@ -155,13 +167,34 @@ impl Encoding {
     }
 }
 
+impl Hint {
+    /// Returns the encoding if it belongs to the bytes.
+    const fn known(self) -> Option<Encoding> {
+        match self {
+            Self::Known(encoding) => Some(encoding),
+            Self::None | Self::Earlier(_) => None,
+        }
+    }
+
+    /// Returns the encoding if the bytes changed after it.
+    const fn earlier(self) -> Option<Encoding> {
+        match self {
+            Self::Earlier(encoding) => Some(encoding),
+            Self::None | Self::Known(_) => None,
+        }
+    }
+}
+
 /// Finds the encoding of a file, and returns its text.
 ///
-/// `known` is the encoding that the user selected, or the one that the file had before. If
-/// several encodings can read the bytes, `known` decides. Without it, or if it needs a mark
-/// that the bytes do not have, the function returns [`Error::UncertainEncoding`] with the
-/// more likely encoding first.
-pub(super) fn decode(bytes: Vec<u8>, known: Option<Encoding>) -> Result<Decoded, Error> {
+/// If several encodings can read the bytes, [`Hint::Known`] decides. Without it, or if its
+/// encoding needs a mark that the bytes do not have, the function returns
+/// [`Error::UncertainEncoding`] with the more likely encoding first.
+///
+/// [`Hint::Earlier`] does not decide. The hint adds a question about a short text that is
+/// valid in UTF-8 and in the earlier encoding, because the file can still have the earlier
+/// one.
+pub(super) fn decode(bytes: Vec<u8>, hint: Hint) -> Result<Decoded, Error> {
     let marked = |encoding: Encoding| {
         let text = encoding.decode(&bytes[encoding.mark().len()..]);
         text.map(|text| Decoded {
@@ -187,13 +220,14 @@ pub(super) fn decode(bytes: Vec<u8>, known: Option<Encoding>) -> Result<Decoded,
                 encoding: Encoding::Utf8WithMark,
             })
         }
-        Ok(text) => utf_8(text, known),
-        Err(error) => japanese(error.as_bytes(), known),
+        Ok(text) => utf_8(text, hint),
+        Err(error) => japanese(error.as_bytes(), hint),
     }
 }
 
 /// Finds the encoding of a file without a mark that is valid in UTF-8.
-fn utf_8(text: String, known: Option<Encoding>) -> Result<Decoded, Error> {
+fn utf_8(text: String, hint: Hint) -> Result<Decoded, Error> {
+    let known = hint.known();
     let japanese = known.filter(|known| known.is_japanese());
     if text.is_ascii() {
         // The bytes of these characters are the same in all three encodings.
@@ -207,7 +241,12 @@ fn utf_8(text: String, known: Option<Encoding>) -> Result<Decoded, Error> {
         if let Some(index) = position(&readings, known) {
             return Ok(readings.swap_remove(index));
         }
-        if !readings.is_empty() && text.contains(|sign| RARE_LETTERS.contains(&sign)) {
+        let earlier = position(&readings, hint.earlier());
+        if let Some(index) = earlier {
+            readings[..=index].rotate_right(1);
+        }
+        let has_rare_letters = || text.contains(|sign| RARE_LETTERS.contains(&sign));
+        if earlier.is_some() || !readings.is_empty() && has_rare_letters() {
             return Err(uncertain(&readings, Some(Encoding::Utf8)));
         }
     }
@@ -219,9 +258,9 @@ fn utf_8(text: String, known: Option<Encoding>) -> Result<Decoded, Error> {
 
 /// Finds the Japanese encoding of a file. The bytes alone decide only if one encoding can
 /// read them.
-fn japanese(bytes: &[u8], known: Option<Encoding>) -> Result<Decoded, Error> {
+fn japanese(bytes: &[u8], hint: Hint) -> Result<Decoded, Error> {
     let mut readings = readings(bytes);
-    let found = position(&readings, known).or_else(|| match readings.as_slice() {
+    let found = position(&readings, hint.known()).or_else(|| match readings.as_slice() {
         [Decoded { text, encoding }] => {
             // Other encodings, such as the ones for Chinese and Korean, share the valid
             // bytes.
@@ -298,7 +337,7 @@ mod tests {
 
     /// Returns the encoding of a file, and checks its text.
     fn found(text: &str, encoding: Encoding) -> Result<Encoding, Error> {
-        let decoded = decode(encoded(text, encoding), None)?;
+        let decoded = decode(encoded(text, encoding), Hint::None)?;
         assert_eq!(decoded.text, text);
         Ok(decoded.encoding)
     }
@@ -325,7 +364,7 @@ mod tests {
             for text in ["", "a", "日本語\r\n😀"] {
                 let bytes = encoded(text, encoding);
                 assert!(bytes.starts_with(encoding.mark()));
-                let decoded = decode(bytes.clone(), Some(Encoding::ShiftJis)).unwrap();
+                let decoded = decode(bytes.clone(), Hint::Known(Encoding::ShiftJis)).unwrap();
                 assert_eq!((decoded.text.as_str(), decoded.encoding), (text, encoding));
                 assert_eq!(encoding.encode(&decoded.text), Ok(bytes));
             }
@@ -336,8 +375,13 @@ mod tests {
             ("a", b"\xEF\xBB\xBFa"),
             ("", b"\xEF\xBB\xBF"),
         ] {
-            for known in [None, Some(Encoding::ShiftJis), Some(Encoding::EucJp)] {
-                let decoded = decode(bytes.to_vec(), known).unwrap();
+            for hint in [
+                Hint::None,
+                Hint::Known(Encoding::ShiftJis),
+                Hint::Known(Encoding::EucJp),
+                Hint::Earlier(Encoding::EucJp),
+            ] {
+                let decoded = decode(bytes.to_vec(), hint).unwrap();
                 assert_eq!(decoded.encoding, Encoding::Utf8WithMark);
                 assert_eq!(decoded.text, text);
                 assert_eq!(decoded.encoding.encode(text).unwrap(), bytes);
@@ -349,12 +393,12 @@ mod tests {
     fn the_user_decides_when_the_bytes_do_not() {
         // The first text is `あ` in EUC-JP, or `､｢` in Shift_JIS.
         let bytes = encoded("あ", Encoding::EucJp);
-        let Err(Error::UncertainEncoding(choices)) = decode(bytes.clone(), None) else {
+        let Err(Error::UncertainEncoding(choices)) = decode(bytes.clone(), Hint::None) else {
             panic!("the bytes have two meanings");
         };
         assert_eq!(choices, [Encoding::EucJp, Encoding::ShiftJis]);
         for (known, text) in [(Encoding::EucJp, "あ"), (Encoding::ShiftJis, "､｢")] {
-            let decoded = decode(bytes.clone(), Some(known)).unwrap();
+            let decoded = decode(bytes.clone(), Hint::Known(known)).unwrap();
             assert_eq!((decoded.text.as_str(), decoded.encoding), (text, known));
         }
         // A text in Chinese or Korean can have valid bytes.
@@ -362,7 +406,7 @@ mod tests {
             encoding_rs::GBK.encode("你好").0,
             encoding_rs::EUC_KR.encode("한국어 문서입니다.").0,
         ] {
-            let result = decode(bytes.into_owned(), None);
+            let result = decode(bytes.into_owned(), Hint::None);
             assert!(matches!(result, Err(Error::UncertainEncoding(_))));
         }
     }
@@ -377,11 +421,11 @@ mod tests {
             ("ｱｲｳｴ", [Encoding::ShiftJis, Encoding::EucJp]),
         ] {
             let bytes = encoded(text, Encoding::ShiftJis);
-            let Err(Error::UncertainEncoding(found)) = decode(bytes.clone(), None) else {
+            let Err(Error::UncertainEncoding(found)) = decode(bytes.clone(), Hint::None) else {
                 panic!("the bytes have two meanings: {text}");
             };
             assert_eq!(found, choices, "{text}");
-            let decoded = decode(bytes, Some(Encoding::ShiftJis)).unwrap();
+            let decoded = decode(bytes, Hint::Known(Encoding::ShiftJis)).unwrap();
             assert_eq!(
                 (decoded.text.as_str(), decoded.encoding),
                 (text, Encoding::ShiftJis)
@@ -399,7 +443,7 @@ mod tests {
             ("ﾈｺ", Encoding::ShiftJis, "\u{23A}"),
         ] {
             let bytes = encoded(text, encoding);
-            let Err(Error::UncertainEncoding(choices)) = decode(bytes.clone(), None) else {
+            let Err(Error::UncertainEncoding(choices)) = decode(bytes.clone(), Hint::None) else {
                 panic!("the bytes have several meanings: {text}");
             };
             assert_eq!(
@@ -407,7 +451,7 @@ mod tests {
                 [Encoding::ShiftJis, Encoding::EucJp, Encoding::Utf8]
             );
             for (known, text) in [(encoding, text), (Encoding::Utf8, other)] {
-                let decoded = decode(bytes.clone(), Some(known)).unwrap();
+                let decoded = decode(bytes.clone(), Hint::Known(known)).unwrap();
                 assert_eq!((decoded.text.as_str(), decoded.encoding), (text, known));
             }
         }
@@ -425,13 +469,23 @@ mod tests {
         ];
         for known in [Encoding::Utf8WithMark, Encoding::Utf16Le, Encoding::Utf16Be] {
             for bytes in texts {
-                let result = |known| format!("{:?}", decode(bytes.to_vec(), known));
-                assert_eq!(result(Some(known)), result(None), "{known:?}: {bytes:x?}");
+                let result = |hint| format!("{:?}", decode(bytes.to_vec(), hint));
+                let expected = result(Hint::None);
+                assert_eq!(
+                    result(Hint::Known(known)),
+                    expected,
+                    "{known:?}: {bytes:x?}"
+                );
+                assert_eq!(
+                    result(Hint::Earlier(known)),
+                    expected,
+                    "{known:?}: {bytes:x?}"
+                );
             }
-            let result = decode(texts[0].to_vec(), Some(known));
+            let result = decode(texts[0].to_vec(), Hint::Known(known));
             assert!(matches!(result, Err(Error::UncertainEncoding(_))));
         }
-        let decoded = decode(texts[0].to_vec(), Some(Encoding::Utf8)).unwrap();
+        let decoded = decode(texts[0].to_vec(), Hint::Known(Encoding::Utf8)).unwrap();
         assert_eq!(decoded.encoding, Encoding::Utf8);
     }
 
@@ -442,20 +496,60 @@ mod tests {
             assert_eq!(found(text, Encoding::Utf8).unwrap(), Encoding::Utf8);
         }
         for (text, encoding) in [("他", Encoding::EucJp), ("ﾅｼ", Encoding::ShiftJis)] {
-            let decoded = decode(encoded(text, encoding), Some(encoding)).unwrap();
+            let decoded = decode(encoded(text, encoding), Hint::Known(encoding)).unwrap();
             assert_eq!((decoded.text.as_str(), decoded.encoding), (text, encoding));
         }
     }
 
     #[test]
     fn the_known_encoding_stays_without_japanese_text() {
-        let decoded = decode(b"abc".to_vec(), Some(Encoding::EucJp)).unwrap();
+        let decoded = decode(b"abc".to_vec(), Hint::Known(Encoding::EucJp)).unwrap();
         assert_eq!(decoded.encoding, Encoding::EucJp);
         // Another application converted the file.
-        let decoded = decode("日本".into(), Some(Encoding::EucJp)).unwrap();
+        let decoded = decode("日本".into(), Hint::Known(Encoding::EucJp)).unwrap();
         assert_eq!(decoded.encoding, Encoding::Utf8);
         let bytes = encoded("日本です。", Encoding::ShiftJis);
-        let decoded = decode(bytes, Some(Encoding::EucJp)).unwrap();
+        let decoded = decode(bytes, Hint::Known(Encoding::EucJp)).unwrap();
+        assert_eq!(decoded.encoding, Encoding::ShiftJis);
+    }
+
+    #[test]
+    fn a_short_text_can_still_have_the_encoding_from_before_a_change() {
+        // The bytes are `他 job` in EUC-JP, `ﾂｾ job` in Shift_JIS, and `¾ job` in UTF-8.
+        let bytes = b"\xC2\xBE job";
+        for (earlier, choices) in [
+            (
+                Encoding::EucJp,
+                [Encoding::EucJp, Encoding::ShiftJis, Encoding::Utf8],
+            ),
+            (
+                Encoding::ShiftJis,
+                [Encoding::ShiftJis, Encoding::EucJp, Encoding::Utf8],
+            ),
+        ] {
+            let result = decode(bytes.to_vec(), Hint::Earlier(earlier));
+            let Err(Error::UncertainEncoding(found)) = result else {
+                panic!("the bytes have several meanings");
+            };
+            assert_eq!(found, choices);
+        }
+        let decoded = decode(bytes.to_vec(), Hint::Earlier(Encoding::Utf8)).unwrap();
+        assert_eq!(decoded.encoding, Encoding::Utf8);
+    }
+
+    #[test]
+    fn a_conversion_to_utf_8_needs_no_question() {
+        // Japanese text in UTF-8 has three bytes for each character. The bytes of `À` are
+        // not valid in EUC-JP.
+        for text in ["日本 ¾", "abc", "À"] {
+            let decoded = decode(text.into(), Hint::Earlier(Encoding::EucJp)).unwrap();
+            assert_eq!(
+                (decoded.text.as_str(), decoded.encoding),
+                (text, Encoding::Utf8)
+            );
+        }
+        let bytes = encoded("これはメモです。", Encoding::ShiftJis);
+        let decoded = decode(bytes, Hint::Earlier(Encoding::EucJp)).unwrap();
         assert_eq!(decoded.encoding, Encoding::ShiftJis);
     }
 
@@ -473,7 +567,7 @@ mod tests {
             // The sign `≒` of NEC. The encoder writes the bytes 81 E0.
             b"\x82\xA0\x87\x90",
         ] {
-            let result = decode(bytes.to_vec(), None);
+            let result = decode(bytes.to_vec(), Hint::None);
             assert!(matches!(result, Err(Error::UnknownEncoding)), "{bytes:?}");
         }
     }

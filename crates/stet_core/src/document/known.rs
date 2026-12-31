@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use sha2::{Digest as _, Sha256};
 
-use super::encoding::Encoding;
+use super::encoding::{Encoding, Hint};
 
 /// The number of bytes of SHA-256 in a fingerprint. Two different files do not get the same
 /// 128 bits by accident, and the settings of the application stay small.
@@ -65,6 +65,15 @@ impl KnownEncoding {
     /// Returns whether a file still has the same bytes.
     pub(crate) fn is_for(&self, bytes: &[u8]) -> bool {
         self.fingerprint == Fingerprint::of(bytes)
+    }
+
+    /// Returns the information about the encoding of a file with this fingerprint.
+    pub(super) fn hint(&self, fingerprint: &Fingerprint) -> Hint {
+        if self.fingerprint == *fingerprint {
+            Hint::Known(self.encoding)
+        } else {
+            Hint::Earlier(self.encoding)
+        }
     }
 }
 

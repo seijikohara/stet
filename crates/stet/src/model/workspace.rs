@@ -677,7 +677,7 @@ impl Workspace {
         }
         match event {
             TabEvent::Changed => cx.emit(WorkspaceEvent::Changed),
-            TabEvent::Converted => Self::remember_encoding(tab, cx),
+            TabEvent::EncodingChosen => Self::remember_encoding(tab, cx),
             TabEvent::Saved => {
                 self.save_session(cx);
                 let path = tab.read(cx).path().to_owned();
@@ -727,7 +727,8 @@ impl Workspace {
         }
         Settings::update(cx, |values| {
             for write in writes {
-                if values.selected_encoding(&write.path) == Some(&write.old) {
+                let is_selected = values.selected_encoding(&write.path) == Some(&write.old);
+                if is_selected || write.hides_encoding {
                     values.select_encoding(&write.path, write.new);
                 }
             }

@@ -10,6 +10,10 @@ const NOTE: &str = "これはメモです。\n";
 pub(super) const HALF_WIDTH: &str = "job ｶﾀｶﾅ､ｶﾀｶﾅ｡\n";
 /// The bytes in UTF-8 are also valid in Shift_JIS.
 pub(super) const ROMANIAN: &str = "job: roșii [b](b.md)\n";
+/// `他 job` in EUC-JP, which is `¾ job` in UTF-8.
+const JOB: &[u8] = b"\xC2\xBE job\r\n";
+/// `他 作業` in EUC-JP. The bytes are not valid in UTF-8.
+const TASK: &[u8] = b"\xC2\xBE \xBA\xEE\xB6\xC8\r\n";
 /// The place of UTF-8 in the question about the encoding of the text.
 const ROMANIAN_CHOICE: usize = 1;
 /// A save needs fewer steps of the test scheduler. More steps mean that it repeats itself.
@@ -344,9 +348,6 @@ fn the_folder_contains_a_file_after_the_selection_of_its_encoding(cx: &mut TestA
 
 #[gpui_kit::test]
 fn the_folder_uses_the_encoding_of_an_open_document(cx: &mut TestAppContext) {
-    // The bytes are `他 job` and `他 作業` in EUC-JP. The first text is `¾ job` in UTF-8.
-    const JOB: &[u8] = b"\xC2\xBE job\r\n";
-    const TASK: &[u8] = b"\xC2\xBE \xBA\xEE\xB6\xC8\r\n";
     let mut scene = Scene::new(cx, &[("z.md", "")]);
     // The bytes of the longer text decide the encoding.
     scene.open_bytes("a.md", &encoded("これは他 job\n", Encoding::EucJp));
@@ -355,6 +356,65 @@ fn the_folder_uses_the_encoding_of_an_open_document(cx: &mut TestAppContext) {
     assert_eq!(scene.replace_and_undo("a.md", "作業"), TASK);
     assert_eq!(scene.bytes("a.md"), JOB);
     assert_eq!(scene.text(), "他 job\n");
+}
+
+#[gpui_kit::test]
+fn the_app_remembers_an_encoding_that_the_saved_bytes_do_not_show(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    // The user does not select the encoding, because the bytes of the longer text decide it.
+    scene.open_bytes("a.md", &encoded("これは他 job\n", Encoding::EucJp));
+    assert!(!scene.asks());
+    scene.press("cmd-up shift-right shift-right shift-right backspace");
+    assert_eq!(scene.bytes("a.md"), JOB);
+    scene.dispatch(actions::CloseTab);
+    assert!(scene.problems().is_empty());
+    assert_eq!(scene.replace_and_undo("a.md", "作業"), TASK);
+    assert_eq!(scene.bytes("a.md"), JOB);
+    scene.open_bytes("a.md", JOB);
+    assert!(!scene.asks());
+    assert_eq!(scene.text(), "他 job\n");
+}
+
+#[gpui_kit::test]
+fn a_replacement_remembers_an_encoding_that_the_new_bytes_do_not_show(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("z.md", "")]);
+    let text = encoded("他これは job\n", Encoding::EucJp);
+    fs::write(scene.path("a.md"), &text).unwrap();
+    scene.press("cmd-r");
+    scene.prepare_replacement("これは", "");
+    scene.click("replace");
+    assert_eq!(scene.bytes("a.md"), JOB);
+    assert!(scene.problems().is_empty());
+    assert_eq!(scene.replace_and_undo("a.md", "作業"), TASK);
+    assert_eq!(scene.bytes("a.md"), JOB);
+}
+
+#[gpui_kit::test]
+fn a_short_text_of_another_app_does_not_become_utf_8(cx: &mut TestAppContext) {
+    // `他 job x` in EUC-JP, which is `¾ job x` in UTF-8.
+    const CHANGED: &[u8] = b"\xC2\xBE job x\n";
+    let mut scene = Scene::new(cx, &[("z.md", "job\n")]);
+    fs::write(scene.path("a.md"), JOB).unwrap();
+    scene.open_as("a.md", Encoding::EucJp);
+    assert_eq!(scene.text(), "他 job\n");
+    // The app keeps the text of an open document, and asks after a click on the button.
+    fs::write(scene.path("a.md"), CHANGED).unwrap();
+    scene.press("cmd-r");
+    let state = scene.tab(|tab, _| tab.state().clone());
+    assert!(matches!(state, SaveState::Unreadable(_)), "{state:?}");
+    assert_eq!(scene.text(), "他 job\n");
+    scene.dispatch(actions::CloseTab);
+    scene.click("discard");
+    // A replacement does not write the file.
+    assert_eq!(scene.problems(), ["a.md"]);
+    assert_eq!(scene.replace_and_undo("a.md", "作業"), CHANGED);
+    // The earlier encoding is the first choice.
+    scene.open_bytes("a.md", CHANGED);
+    assert!(scene.asks());
+    scene.click(("encoding", 0_usize));
+    assert_eq!(scene.text(), "他 job x\n");
+    assert_eq!(scene.encoding(), Encoding::EucJp);
+    assert!(scene.problems().is_empty());
 }
 
 #[gpui_kit::test]
@@ -476,10 +536,8 @@ pub(super) const SHORT_TEXTS: [(&[u8], Encoding); 2] = [
     // `job: ﾈｺ` in Shift_JIS.
     (b"job: \xC8\xBA\n", Encoding::ShiftJis),
 ];
-/// `café job` in UTF-8, whose bytes are `caf辿 job` in EUC-JP.
-pub(super) const CAFE: &[u8] = b"caf\xC3\xA9 job\n";
-/// `café 作業` in UTF-8.
-const CAFE_TASK: &[u8] = b"caf\xC3\xA9 \xE4\xBD\x9C\xE6\xA5\xAD\n";
+/// A text that is valid only in UTF-8.
+pub(super) const CONVERTED: &str = "日本 café job\n";
 
 #[gpui_kit::test]
 fn a_file_that_another_app_converts_after_the_selection_stays(cx: &mut TestAppContext) {
@@ -518,13 +576,14 @@ fn a_file_that_becomes_utf_8_after_the_selection_changes_in_utf_8(cx: &mut TestA
     scene.click(("encoding", 1_usize));
     assert_eq!(scene.text(), "job: 店名\n");
     scene.dispatch(actions::CloseTab);
-    fs::write(scene.path("a.md"), CAFE).unwrap();
+    write(&scene.path("a.md"), CONVERTED);
     scene.press("cmd-r");
-    assert_eq!(scene.replace_and_undo("a.md", "作業"), CAFE_TASK);
-    assert_eq!(scene.bytes("a.md"), CAFE);
-    scene.open_bytes("a.md", CAFE);
+    let changed = scene.replace_and_undo("a.md", "作業");
+    assert_eq!(changed, "日本 café 作業\n".as_bytes());
+    assert_eq!(scene.read("a.md"), CONVERTED);
+    scene.open_bytes("a.md", CONVERTED.as_bytes());
     assert!(!scene.asks());
-    assert_eq!(scene.text(), "café job\n");
+    assert_eq!(scene.text(), CONVERTED);
     assert_eq!(scene.encoding(), Encoding::Utf8);
 }
 

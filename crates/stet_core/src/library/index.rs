@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     Control, Error,
-    document::{Contents, Encoding, KnownEncoding, read_bytes},
+    document::{Contents, Encoding, Hint, KnownEncoding, read_bytes},
     markdown::Markdown,
     parallel,
 };
@@ -554,15 +554,15 @@ fn read(
 ) -> Result<(Contents, Option<KnownEncoding>), Error> {
     let bytes = read_bytes(path)?;
     let Some(known) = known else {
-        return Ok((Contents::decode(bytes, None)?, None));
+        return Ok((Contents::decode(bytes, Hint::None)?, None));
     };
-    let found = Contents::decode(bytes.clone(), None);
+    let found = Contents::decode(bytes.clone(), Hint::Earlier(known.encoding));
     let is_same = |contents: &Contents| contents.format.encoding == known.encoding;
     // The fingerprint of a long file needs some time.
     if found.as_ref().is_ok_and(is_same) || !known.is_for(&bytes) {
         return Ok((found?, None));
     }
-    let contents = Contents::decode(bytes, Some(known.encoding))?;
+    let contents = Contents::decode(bytes, Hint::Known(known.encoding))?;
     Ok((contents, Some(known.clone())))
 }
 

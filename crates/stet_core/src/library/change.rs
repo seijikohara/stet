@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{
     Error,
-    document::{Contents, Document, Edit, Encoding, KnownEncoding, Replacement, read_bytes},
+    document::{Contents, Document, Edit, Encoding, Hint, KnownEncoding, Replacement, read_bytes},
 };
 
 /// A change of one file, with the contents before it and after it.
@@ -54,7 +54,8 @@ impl FileChange {
         if known.is_some_and(|known| !known.is_for(&bytes)) {
             return Err(Error::ChangedOnDisk(path.to_owned()));
         }
-        let old = Contents::decode(bytes, known.map(|known| known.encoding))?;
+        let hint = known.map_or(Hint::None, |known| Hint::Known(known.encoding));
+        let old = Contents::decode(bytes, hint)?;
         if old.text() != text || old.format.encoding != encoding {
             return Err(Error::ChangedOnDisk(path.to_owned()));
         }
@@ -70,6 +71,12 @@ impl FileChange {
     pub fn known_encodings(&self) -> Result<(KnownEncoding, KnownEncoding), Error> {
         let known = |contents: &Contents| contents.known_encoding(&self.path);
         Ok((known(&self.old)?, known(&self.new)?))
+    }
+
+    /// Returns the result of [`Contents::hides_encoding`] before the change, and the one after
+    /// it.
+    pub fn hides_encodings(&self) -> (bool, bool) {
+        (self.old.hides_encoding(), self.new.hides_encoding())
     }
 
     /// Returns the change that takes this one back.

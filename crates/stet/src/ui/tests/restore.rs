@@ -3,7 +3,7 @@
 use stet_core::document::{Encoding, KnownEncoding};
 
 use super::{
-    encodings::{CAFE, ROMANIAN, SHORT_TEXTS, encoded},
+    encodings::{CONVERTED, ROMANIAN, SHORT_TEXTS, encoded},
     *,
 };
 use crate::settings::SavedTab;
@@ -145,11 +145,11 @@ fn the_start_finds_the_encoding_of_a_changed_file_again(cx: &mut TestAppContext)
     fs::write(scene.path("a.md"), bytes).unwrap();
     scene.open_as("a.md", encoding);
     scene.quit_at_once();
-    fs::write(scene.path("a.md"), CAFE).unwrap();
+    write(&scene.path("a.md"), CONVERTED);
     scene.start();
     scene.finish_start();
     assert!(!scene.asks());
-    assert_eq!(scene.text(), "café job\n");
+    assert_eq!(scene.text(), CONVERTED);
     assert_eq!(scene.encoding(), Encoding::Utf8);
     scene.quit_at_once();
     write(&scene.path("a.md"), ROMANIAN);

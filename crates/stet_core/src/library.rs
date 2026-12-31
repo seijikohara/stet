@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn a_selected_encoding_has_no_effect_on_other_bytes_that_it_accepts() {
-        const CAFE: &str = "caf\u{E9} job";
+        const CONVERTED: &str = "日本 café job";
         let folder = Folder::new(&[("a.md", ROMANIAN), ("b.md", "")]);
         // The second text is `job: 店名` in EUC-JP, and the third one is `job: ﾈｺ` in Shift_JIS.
         // Both are valid in UTF-8.
@@ -412,15 +412,19 @@ mod tests {
                 assert_eq!(*library.index(), *index);
             }
         }
-        // The new bytes decide their encoding. They are also `caf辿 job` in EUC-JP.
         fs::write(&path, texts[1].0).unwrap();
         let library = folder.open_as("a.md", Encoding::EucJp);
-        folder.write("a.md", CAFE);
+        // The bytes are also `caf辿 job` in EUC-JP, so the file can still have the encoding.
+        folder.write("a.md", "café job");
+        assert!(folder.update(&library, &["a.md"]));
+        assert!(library.index().problems()[0].is_uncertain);
+        // Only UTF-8 has the bytes of the kanji.
+        folder.write("a.md", CONVERTED);
         assert!(folder.update(&library, &["a.md"]));
         let index = library.index();
         let file = index.file(&path).unwrap();
         assert_eq!(file.encoding, Encoding::Utf8);
-        assert_eq!(file.page.as_ref().unwrap().text, CAFE);
+        assert_eq!(file.page.as_ref().unwrap().text, CONVERTED);
     }
 
     #[test]

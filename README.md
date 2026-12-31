@@ -156,7 +156,7 @@ Stet stores its data in three places:
 | --- | --- |
 | Documents without a file | `~/Library/Application Support/Stet/Drafts` |
 | The places that you kept in the review | `~/Library/Application Support/Stet/kept.json` |
-| The settings, the last session, and the encodings that you selected for files | `~/Library/Preferences/io.github.seijikohara.stet.plist` |
+| The settings, the last session, and the remembered encodings of files | `~/Library/Preferences/io.github.seijikohara.stet.plist` |
 
 ## Performance
 

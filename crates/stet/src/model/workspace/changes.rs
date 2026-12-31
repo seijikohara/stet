@@ -80,6 +80,8 @@ pub(super) struct Write {
     pub(super) path: PathBuf,
     pub(super) old: KnownEncoding,
     pub(super) new: KnownEncoding,
+    /// Whether the app has to remember the new encoding, because the bytes do not show it.
+    pub(super) hides_encoding: bool,
 }
 
 impl Write {
@@ -87,17 +89,24 @@ impl Write {
     fn of(change: &FileChange) -> Option<Self> {
         // The change encoded both texts already, so the function has no error.
         let (old, new) = change.known_encodings().ok()?;
-        let path = change.path.clone();
-        Some(Self { path, old, new })
+        let (_, hides_encoding) = change.hides_encodings();
+        Some(Self {
+            path: change.path.clone(),
+            old,
+            new,
+            hides_encoding,
+        })
     }
 
     /// Returns the write that took a change back.
     fn of_undo(change: &FileChange) -> Option<Self> {
-        let Self { path, old, new } = Self::of(change)?;
+        let (old, new) = change.known_encodings().ok()?;
+        let (hides_encoding, _) = change.hides_encodings();
         Some(Self {
-            path,
+            path: change.path.clone(),
             old: new,
             new: old,
+            hides_encoding,
         })
     }
 

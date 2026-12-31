@@ -88,9 +88,10 @@ pub enum TabEvent {
     Analyzed,
     /// The app wrote the file.
     Saved,
-    /// The app wrote the file in the encoding that the user selected with
-    /// [`Tab::convert_to_utf8`]. The event [`TabEvent::Saved`] follows.
-    Converted,
+    /// The app has to remember the encoding of the written file. The user selected it with
+    /// [`Tab::convert_to_utf8`], or the bytes do not show it. The event [`TabEvent::Saved`]
+    /// follows.
+    EncodingChosen,
     /// The user has to select the encoding of the file, which another application changed.
     EncodingNeeded(Vec<Encoding>),
     /// The user clicked a link.
@@ -861,7 +862,7 @@ impl Tab {
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok(Written::Complete(known)) => self.confirm_save(contents, known, cx),
+            Ok(Written::Complete(encoding)) => self.confirm_save(contents, encoding, cx),
             Ok(Written::Missing) => {
                 self.state = SaveState::Missing;
                 self.needs_save = false;
@@ -885,11 +886,17 @@ impl Tab {
     }
 
     /// Records that the file has these contents.
-    fn confirm_save(&mut self, contents: Contents, known: KnownEncoding, cx: &mut Context<Self>) {
+    fn confirm_save(
+        &mut self,
+        contents: Contents,
+        encoding: WrittenEncoding,
+        cx: &mut Context<Self>,
+    ) {
         self.state = SaveState::Ready;
+        let WrittenEncoding { known, is_hidden } = encoding;
         let old = self.editor.read(cx).document().saved_format().encoding;
-        if known.encoding != old {
-            cx.emit(TabEvent::Converted);
+        if known.encoding != old || is_hidden {
+            cx.emit(TabEvent::EncodingChosen);
         }
         self.disk = Some(known);
         self.editor
@@ -1023,9 +1030,9 @@ impl Tab {
             let result = writing.await;
             let _ = this.update(cx, |this, cx| {
                 let result = match result {
-                    Ok(known) => {
+                    Ok(encoding) => {
                         this.set_file(path, cx);
-                        this.confirm_save(contents, known, cx);
+                        this.confirm_save(contents, encoding, cx);
                         Ok(())
                     }
                     Err(error) => {
@@ -1124,9 +1131,16 @@ impl Location {
 
 /// The result of a save without an error.
 enum Written {
-    Complete(KnownEncoding),
+    Complete(WrittenEncoding),
     /// The file is gone. The user decides whether the app creates it again.
     Missing,
+}
+
+/// The encoding of a file that the app wrote.
+struct WrittenEncoding {
+    known: KnownEncoding,
+    /// The result of [`Contents::hides_encoding`].
+    is_hidden: bool,
 }
 
 fn write(
@@ -1146,7 +1160,7 @@ fn write_file(
     path: &Path,
     contents: &Contents,
     expected: Option<&Contents>,
-) -> Result<KnownEncoding, Error> {
+) -> Result<WrittenEncoding, Error> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(|source| Error::Write {
             path: path.to_owned(),
@@ -1154,7 +1168,10 @@ fn write_file(
         })?;
     }
     contents.write(path, expected)?;
-    contents.known_encoding(path)
+    Ok(WrittenEncoding {
+        known: contents.known_encoding(path)?,
+        is_hidden: contents.hides_encoding(),
+    })
 }
 
 /// Deletes a draft. A draft that never had text has no file.
