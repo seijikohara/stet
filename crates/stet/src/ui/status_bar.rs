@@ -1,13 +1,14 @@
 //! The bar with the length of the document and the format of its file.
 
 use gpui_kit::{
-    App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
+    App, Entity, IntoElement, ParentElement as _, Styled as _,
     component::{
         ActiveTheme as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
+        status_bar::StatusBar,
     },
-    div, px,
+    px,
 };
 use stet_core::document::LineEnding;
 
@@ -57,22 +58,23 @@ pub fn render(tab: &Entity<Tab>, cx: &App) -> impl IntoElement + use<> {
         | SaveState::Missing => Some("Not saved"),
         SaveState::Ready => None,
     };
-    h_flex()
-        .id("status-bar")
-        .flex_none()
-        .h(px(HEIGHT))
-        .px_4()
-        .gap_4()
-        .text_size(CAPTION)
-        .text_color(theme.muted_foreground)
+    let group = || h_flex().gap_4();
+    let left = group()
         .child(length)
         .child(format::reading_time(statistics.reading_time()))
-        .children(state)
-        .child(div().flex_1())
+        .children(state);
+    let right = group()
         .children(findings)
         .child(format!("Line {line}, column {column}"))
         .child(encoding)
-        .child(line_ending)
+        .child(line_ending);
+    StatusBar::new()
+        .flex_none()
+        .h(px(HEIGHT))
+        .px_4()
+        .text_size(CAPTION)
+        .left(left)
+        .right(right)
 }
 
 /// Returns the numbers of the line and of the character in the line.

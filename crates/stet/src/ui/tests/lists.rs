@@ -1,35 +1,42 @@
 //! The keyboard in the pages and in the lists of the sidebar and of the panel.
 
+use gpui_kit::{Role, test::ElementSnapshot};
+
 use super::*;
 
 /// The window has fewer controls.
 const STOP_LIMIT: usize = 40;
 
-fn has_focus(scene: &mut Scene<'_>, id: &'static str) -> bool {
-    scene.act(|window, _| {
-        let element = window.try_find(id);
-        element.is_some_and(|element| element.focused() == Some(true))
-    })
+/// Returns the element with a role and a name for VoiceOver.
+fn find(scene: &mut Scene<'_>, role: Role, name: &str) -> Option<ElementSnapshot> {
+    let mut elements = scene.act(|window, _| window.find_all_by_role(role));
+    elements.retain(|element| element.label() == Some(name));
+    assert!(elements.len() <= 1, "{name}");
+    elements.pop()
 }
 
-/// Presses a key until a group of choices has the focus.
-fn reach_group(scene: &mut Scene<'_>, key: &str, group: &'static str) {
+fn has_focus(scene: &mut Scene<'_>, role: Role, name: &str) -> bool {
+    find(scene, role, name).is_some_and(|element| element.focused() == Some(true))
+}
+
+/// Presses a key until one of the elements has the focus.
+fn reach_group(scene: &mut Scene<'_>, key: &str, role: Role, names: &[&str]) {
     let is_reached = (0..STOP_LIMIT).any(|_| {
         scene.press(key);
-        has_focus(scene, group)
+        names.iter().any(|name| has_focus(scene, role, name))
     });
-    assert!(is_reached, "the key {key} does not reach {group}");
+    assert!(is_reached, "the key {key} does not reach {names:?}");
 }
 
-/// Returns the selected choice.
-fn selected(scene: &mut Scene<'_>, choices: &[&'static str]) -> Vec<&'static str> {
-    scene.act(|window, _| {
-        let is_selected = |id: &&'static str| {
-            let choice = window.try_find(*id);
-            choice.is_some_and(|choice| choice.selected() == Some(true))
-        };
-        choices.iter().copied().filter(is_selected).collect()
-    })
+/// Returns the names of the selected tabs, or of the checked radio buttons.
+fn selected<'n>(scene: &mut Scene<'_>, role: Role, names: &[&'n str]) -> Vec<&'n str> {
+    let is_selected = |name: &&'n str| {
+        let element = find(scene, role, name);
+        element.is_some_and(|element| {
+            element.selected() == Some(true) || element.checked() == Some(true)
+        })
+    };
+    names.iter().copied().filter(is_selected).collect()
 }
 
 /// Presses a key until a list has the focus.
@@ -101,36 +108,42 @@ fn the_tab_key_reaches_the_lists_of_the_panel(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_arrow_keys_select_a_page(cx: &mut TestAppContext) {
+fn the_arrow_and_return_keys_select_a_page(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("a.md", "# Title\n\nSimply read.\n")]);
     scene.open("a.md", "Title");
-    for (group, pages, start) in [
-        ("Pages of the sidebar", ["Files", "Search", "Problems"], 0),
-        ("Pages of the panel", ["Outline", "Links", "Findings"], 2),
+    for (pages, start) in [
+        (["Files", "Search", "Problems"], 0),
+        (["Outline", "Links", "Findings"], 2),
     ] {
         scene.press("cmd-1");
-        reach_group(&mut scene, "shift-tab", group);
-        assert_eq!(selected(&mut scene, &pages), [pages[start]]);
-        // The selection stops at the first and at the last page.
-        for (keys, index) in [
-            ("left left left", 0),
-            ("right", 1),
-            ("right", 2),
-            ("right", 2),
-            ("up", 1),
-            ("down", 2),
-        ] {
-            scene.press(keys);
-            assert_eq!(selected(&mut scene, &pages), [pages[index]], "{keys}");
-            assert!(has_focus(&mut scene, group), "{group}");
+        reach_group(&mut scene, "shift-tab", Role::Tab, &pages);
+        assert!(has_focus(&mut scene, Role::Tab, pages[start]));
+        // An arrow key moves only the keyboard, and continues at the other end.
+        for (key, index) in [("home", 0), ("left", 2), ("right", 0), ("right", 1)] {
+            scene.press(key);
+            assert!(has_focus(&mut scene, Role::Tab, pages[index]), "{key}");
+            assert_eq!(selected(&mut scene, Role::Tab, &pages), [pages[start]]);
         }
-        // The group is one stop.
-        scene.press("shift-tab");
-        assert!(!has_focus(&mut scene, group));
-        scene.press("tab");
-        assert!(has_focus(&mut scene, group));
+        scene.press("enter");
+        assert_eq!(selected(&mut scene, Role::Tab, &pages), [pages[1]]);
     }
     assert_eq!(scene.text(), "# Title\n\nSimply read.\n");
+}
+
+#[gpui_kit::test]
+fn the_pages_are_one_stop_of_the_tab_key(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("a.md", "# Title\n")]);
+    let pages = ["Files", "Search", "Problems"];
+    scene.press("cmd-1");
+    reach_group(&mut scene, "shift-tab", Role::Tab, &pages);
+    scene.press("shift-tab");
+    assert!(
+        !pages
+            .iter()
+            .any(|page| has_focus(&mut scene, Role::Tab, page))
+    );
+    scene.press("tab");
+    assert!(has_focus(&mut scene, Role::Tab, "Files"));
 }
 
 #[gpui_kit::test]
@@ -138,16 +151,24 @@ fn the_arrow_keys_select_a_filter(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("a.md", super::REVIEWED)]);
     scene.open("a.md", "In order");
     scene.press("cmd-1");
-    reach_group(&mut scene, "shift-tab", "filters");
-    let filters = ["All", "Delete", "Replace", "Split", "Check", "Kept"];
-    assert_eq!(selected(&mut scene, &filters), ["All"]);
+    let radios = scene.act(|window, _| window.find_all_by_role(Role::RadioButton));
+    let names: Vec<String> = radios
+        .iter()
+        .filter_map(|radio| radio.label().map(str::to_owned))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let role = Role::RadioButton;
+    assert!(names.len() > 2, "{names:?}");
+    reach_group(&mut scene, "shift-tab", role, &names);
+    assert_eq!(selected(&mut scene, role, &names), [names[0]]);
     scene.press("right");
-    assert_eq!(selected(&mut scene, &filters), ["Delete"]);
-    assert!(has_focus(&mut scene, "filters"));
-    scene.press("left left");
-    assert_eq!(selected(&mut scene, &filters), ["All"]);
+    assert_eq!(selected(&mut scene, role, &names), [names[1]]);
+    assert!(has_focus(&mut scene, role, names[1]));
+    scene.press("left");
+    assert_eq!(selected(&mut scene, role, &names), [names[0]]);
+    // The group is one stop.
     scene.press("tab");
-    assert!(!has_focus(&mut scene, "filters"));
+    assert!(!names.iter().any(|name| has_focus(&mut scene, role, name)));
 }
 
 #[gpui_kit::test]
@@ -155,8 +176,25 @@ fn a_click_on_a_page_keeps_the_keyboard_in_the_document(cx: &mut TestAppContext)
     let mut scene = Scene::new(cx, &[("a.md", super::REVIEWED)]);
     scene.open("a.md", "In order");
     scene.click("Delete");
-    scene.click("Outline");
-    assert_eq!(selected(&mut scene, &["Outline", "Findings"]), ["Outline"]);
+    // The second click has no effect on the filter, and keeps the keyboard, too.
+    scene.click("Delete");
+    scene.click_name("Outline");
+    let pages = ["Outline", "Findings"];
+    assert_eq!(selected(&mut scene, Role::Tab, &pages), ["Outline"]);
     scene.input("Now. ");
     assert!(scene.text().starts_with("Now. In order"));
+}
+
+#[gpui_kit::test]
+fn a_folder_tells_whether_it_is_open(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &[("sub/a.md", "One.\n"), ("b.md", "Two.\n")]);
+    let states = |scene: &mut Scene<'_>| {
+        let rows = scene.act(|window, _| window.find_all_by_role(Role::ListItem));
+        rows.iter()
+            .map(ElementSnapshot::expanded)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(states(&mut scene), [Some(true), None, None]);
+    scene.press("cmd-1 down left");
+    assert_eq!(states(&mut scene), [Some(false), None]);
 }
