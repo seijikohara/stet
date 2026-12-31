@@ -158,8 +158,9 @@ impl Encoding {
 /// Finds the encoding of a file, and returns its text.
 ///
 /// `known` is the encoding that the user selected, or the one that the file had before. If
-/// several encodings can read the bytes, `known` decides. Without it, the function returns
-/// [`Error::UncertainEncoding`] with the more likely encoding first.
+/// several encodings can read the bytes, `known` decides. Without it, or if it needs a mark
+/// that the bytes do not have, the function returns [`Error::UncertainEncoding`] with the
+/// more likely encoding first.
 pub(super) fn decode(bytes: Vec<u8>, known: Option<Encoding>) -> Result<Decoded, Error> {
     let marked = |encoding: Encoding| {
         let text = encoding.decode(&bytes[encoding.mark().len()..]);
@@ -199,8 +200,9 @@ fn utf_8(text: String, known: Option<Encoding>) -> Result<Decoded, Error> {
         let encoding = japanese.unwrap_or_default();
         return Ok(Decoded { text, encoding });
     }
-    let is_unknown = known.is_none() || japanese.is_some();
-    if is_unknown && text.chars().all(|sign| sign <= LAST_WITH_TWO_BYTES) {
+    // A file in one of the other encodings starts with a mark.
+    let is_utf_8 = known == Some(Encoding::Utf8);
+    if !is_utf_8 && text.chars().all(|sign| sign <= LAST_WITH_TWO_BYTES) {
         let mut readings = readings(text.as_bytes());
         if let Some(index) = position(&readings, known) {
             return Ok(readings.swap_remove(index));
@@ -409,6 +411,28 @@ mod tests {
                 assert_eq!((decoded.text.as_str(), decoded.encoding), (text, known));
             }
         }
+    }
+
+    #[test]
+    fn an_encoding_with_a_mark_does_not_decide_about_bytes_without_one() {
+        // The bytes are `job: 店名` in EUC-JP, `caf辿` in EUC-JP, `､｢` in Shift_JIS, and
+        // `これはメモです。` in Shift_JIS. The first two texts are also valid in UTF-8.
+        let texts: [&[u8]; 4] = [
+            b"job: \xC5\xB9\xCC\xBE",
+            b"caf\xC3\xA9",
+            b"\xA4\xA2",
+            b"\x82\xB1\x82\xEA\x82\xCD\x83\x81\x83\x82\x82\xC5\x82\xB7\x81B",
+        ];
+        for known in [Encoding::Utf8WithMark, Encoding::Utf16Le, Encoding::Utf16Be] {
+            for bytes in texts {
+                let result = |known| format!("{:?}", decode(bytes.to_vec(), known));
+                assert_eq!(result(Some(known)), result(None), "{known:?}: {bytes:x?}");
+            }
+            let result = decode(texts[0].to_vec(), Some(known));
+            assert!(matches!(result, Err(Error::UncertainEncoding(_))));
+        }
+        let decoded = decode(texts[0].to_vec(), Some(Encoding::Utf8)).unwrap();
+        assert_eq!(decoded.encoding, Encoding::Utf8);
     }
 
     #[test]
