@@ -104,6 +104,11 @@ impl Document {
         self.contents.format
     }
 
+    /// Returns the format of [`Document::saved_contents`].
+    pub fn saved_format(&self) -> Format {
+        self.saved.format
+    }
+
     /// Selects UTF-8 for the next save. The user cannot undo the selection.
     pub fn convert_to_utf8(&mut self) {
         // Many programs do not expect a byte order mark in UTF-8.

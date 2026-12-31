@@ -187,7 +187,7 @@ impl Index {
 }
 
 /// Returns the path after a move of `from`, which can be the path or a folder above it.
-fn moved(path: &Path, from: &Path, to: &Path) -> PathBuf {
+pub fn moved(path: &Path, from: &Path, to: &Path) -> PathBuf {
     match path.strip_prefix(from) {
         Ok(rest) if rest.as_os_str().is_empty() => to.to_owned(),
         Ok(rest) => to.join(rest),

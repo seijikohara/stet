@@ -9,7 +9,7 @@ use crate::settings::SavedTab;
 const RESTORED: Duration = Duration::from_secs(20);
 
 impl Scene<'_> {
-    fn quit_at_once(&mut self) {
+    pub(super) fn quit_at_once(&mut self) {
         let quit = |_: gpui_kit::AnyView, window: &mut Window, cx: &mut App| {
             window.draw(cx).clear(cx);
             window.dispatch_action(Box::new(actions::Quit), cx);
@@ -19,11 +19,11 @@ impl Scene<'_> {
         assert!(self.cx.update_window(self.window, |_, _, _| {}).is_err());
     }
 
-    fn start(&mut self) {
+    pub(super) fn start(&mut self) {
         (self.window, self.shell) = open_window(self.cx);
     }
 
-    fn finish_start(&mut self) {
+    pub(super) fn finish_start(&mut self) {
         self.act(|_, _| {});
         self.cx.executor().advance_clock(RESTORED);
         self.cx.run_until_parked();

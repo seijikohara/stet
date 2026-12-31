@@ -78,7 +78,7 @@ pub use self::{
     finder::FoundFile,
     index::{Backlink, Encodings, File, FileKind, Index, Problem, TagCount},
     page::{Heading, Page, PageLink, Tag, headings},
-    rename::{FileEdit, PartialRename, Rename, RenameFailure, Renamed},
+    rename::{FileEdit, PartialRename, Rename, RenameFailure, Renamed, moved},
     replace::FileReplacement,
     resolve::Destination,
     search::{FileMatches, Pattern, SearchQuery, SearchResults},
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(library.index().files(), []);
     }
 
-    /// The bytes are also valid in Shift_JIS and in EUC-JP.
+    /// The bytes are also valid in Shift_JIS.
     const ROMANIAN: &str = "job: roșii [b](b.md)";
 
     fn known(path: PathBuf, encoding: Encoding) -> Encodings {

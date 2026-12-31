@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use stet_core::{
     Error,
-    document::{Conflict, Contents, Edit, Format, Replacement, Selection},
+    document::{Conflict, Contents, Edit, Encoding, Format, Replacement, Selection},
     library::Page,
     statistics::Statistics,
 };
@@ -88,6 +88,9 @@ pub enum TabEvent {
     Analyzed,
     /// The app wrote the file.
     Saved,
+    /// The app wrote the file in the encoding that the user selected with
+    /// [`Tab::convert_to_utf8`]. The event [`TabEvent::Saved`] follows.
+    Converted,
     /// The user clicked a link.
     OpenLink(stet_core::markdown::Link),
 }
@@ -238,6 +241,11 @@ impl Tab {
     /// Returns the encoding and the line break for the next save.
     pub fn format(&self, cx: &App) -> Format {
         self.editor.read(cx).document().format()
+    }
+
+    /// Returns the encoding that the file had when the app last read or wrote it.
+    pub fn disk_encoding(&self, cx: &App) -> Encoding {
+        self.editor.read(cx).document().saved_format().encoding
     }
 
     /// Returns the places where another application changed the same text.
@@ -851,6 +859,9 @@ impl Tab {
     fn confirm_save(&mut self, contents: Contents, cx: &mut Context<Self>) {
         self.state = SaveState::Ready;
         self.has_file = true;
+        if contents.format.encoding != self.disk_encoding(cx) {
+            cx.emit(TabEvent::Converted);
+        }
         self.editor
             .update(cx, |editor, cx| editor.mark_saved(contents, cx));
         // The user can type during a write. A waiting command needs the complete text.

@@ -16,7 +16,10 @@ use stet_core::{
     Control, Error,
     document::{Contents, Encoding},
     export,
-    library::{BrokenLink, Destination, FileKind, Index, Library, Rename, RenameFailure, Renamed},
+    library::{
+        BrokenLink, Destination, Encodings, FileKind, Index, Library, Rename, RenameFailure,
+        Renamed,
+    },
     markdown::Link,
 };
 use stet_macos::FolderWatcher;
@@ -167,6 +170,7 @@ impl Workspace {
             })
             .detach();
         }
+        Self::forget_missing_files(cx);
         let (watcher, changes) = if Environment::get(cx).watches_files {
             Self::watch(cx)
         } else {
@@ -214,6 +218,40 @@ impl Workspace {
             }
         });
         (watcher.ok(), task)
+    }
+
+    /// Removes the selected encodings of the files that are gone.
+    fn forget_missing_files(cx: &Context<Self>) {
+        let known = Settings::get(cx).encodings.iter();
+        let mut paths: Vec<_> = known.map(|known| known.path.clone()).collect();
+        // A network folder can need a long time.
+        let searching = cx.background_spawn(async move {
+            paths.retain(|path| matches!(path.try_exists(), Ok(false)));
+            paths
+        });
+        cx.spawn(async move |_, cx| {
+            let missing = searching.await;
+            cx.update(|cx| {
+                Settings::update(cx, |values| {
+                    let encodings = &mut values.encodings;
+                    encodings.retain(|known| !missing.contains(&known.path));
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Returns the encodings of the open files, and the ones that the user selected for the
+    /// other files.
+    fn encodings(&self, cx: &App) -> Encodings {
+        let selected = Settings::get(cx).encodings.iter();
+        let selected = selected.map(|known| (known.path.clone(), known.encoding));
+        let tabs = self.tabs().map(|tab| tab.read(cx));
+        let open = tabs
+            .filter(|tab| !tab.is_draft())
+            .map(|tab| (tab.path().to_owned(), tab.disk_encoding(cx)));
+        // An open file replaces the older selection.
+        selected.chain(open).collect()
     }
 
     pub fn folder(&self) -> Option<&Path> {
@@ -274,9 +312,10 @@ impl Workspace {
         self.control = Control::default();
         self.is_reading = is_folder;
         let control = self.control.clone();
+        let encodings = self.encodings(cx);
         let reading = cx.background_spawn({
             let path = path.clone();
-            async move { Library::open(&path, &control) }
+            async move { Library::open_as(&path, encodings, &control) }
         });
         cx.spawn(async move |this, cx| {
             let result = reading.await;
@@ -315,6 +354,8 @@ impl Workspace {
         }
         self.follow(&root, is_folder);
         self.find_broken_links(cx);
+        // The user can open or close a document while the app reads the folder.
+        self.update_index(Vec::new(), cx);
         cx.emit(WorkspaceEvent::Changed);
         cx.emit(WorkspaceEvent::Indexed);
         cx.notify();
@@ -363,9 +404,18 @@ impl Workspace {
                 tab.update(cx, |tab, cx| tab.check_file(cx));
             }
         }
+        self.update_index(changed, cx);
+    }
+
+    /// Reads the changed files, and the files with another known encoding, into the index.
+    fn update_index(&self, mut changed: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return;
         };
+        changed.extend(library.set_encodings(self.encodings(cx)));
+        if changed.is_empty() {
+            return;
+        }
         let control = self.control.clone();
         let updating = cx.background_spawn({
             let library = library.clone();
@@ -431,7 +481,7 @@ impl Workspace {
         self.read_file(resolved(path), None, target, window, cx);
     }
 
-    /// Shows a file in the encoding that the user selected.
+    /// Shows a file in the encoding that the user selected, and remembers the encoding.
     pub fn open_file_as(
         &mut self,
         path: PathBuf,
@@ -456,9 +506,21 @@ impl Workspace {
             self.show_target(target, window, cx);
             return;
         }
+        let selected = Settings::get(cx).selected_encoding(&path);
         let reading = cx.background_spawn({
             let path = path.clone();
-            async move { Contents::read_as(&path, encoding) }
+            async move {
+                if encoding.is_some() {
+                    return Contents::read_as(&path, encoding);
+                }
+                // The app asks again about an uncertain file, so the user can correct the
+                // selection.
+                let contents = Contents::read(&path)?;
+                if selected.is_none_or(|selected| selected == contents.format.encoding) {
+                    return Ok(contents);
+                }
+                Contents::read_as(&path, selected)
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = reading.await;
@@ -466,6 +528,11 @@ impl Workspace {
                 Ok(contents) => {
                     // A second click can open the same file.
                     if this.tab_of(&path, cx).is_none() {
+                        let found = contents.format.encoding;
+                        // Another application can write the file during the question.
+                        if encoding == Some(found) {
+                            Settings::update(cx, |values| values.select_encoding(&path, found));
+                        }
                         let location = Location::File(path.clone());
                         this.add(location, contents, true, window, cx);
                     }
@@ -584,6 +651,7 @@ impl Workspace {
         };
         self.tabs.insert(position, open);
         self.activate(position, cx);
+        self.update_index(Vec::new(), cx);
     }
 
     fn handle(
@@ -598,9 +666,14 @@ impl Workspace {
         }
         match event {
             TabEvent::Changed => cx.emit(WorkspaceEvent::Changed),
+            TabEvent::Converted => Self::remember_encoding(tab, cx),
             TabEvent::Saved => {
                 self.save_session(cx);
                 let path = tab.read(cx).path().to_owned();
+                // The text can replace a file with another encoding.
+                if Settings::get(cx).selected_encoding(&path).is_some() {
+                    Self::remember_encoding(tab, cx);
+                }
                 // The index also has to know a file if macOS reports no change.
                 if !tab.read(cx).is_draft() {
                     self.files_changed(vec![path], cx);
@@ -609,6 +682,18 @@ impl Workspace {
             }
             TabEvent::OpenLink(link) => self.open_link(tab, link, window, cx),
             TabEvent::SelectionChanged | TabEvent::Scrolled | TabEvent::Analyzed => {}
+        }
+    }
+
+    /// Remembers the encoding of a file for the time after its document closes.
+    fn remember_encoding(tab: &Entity<Tab>, cx: &mut Context<Self>) {
+        let tab = tab.read(cx);
+        if tab.is_draft() {
+            return;
+        }
+        let (path, encoding) = (tab.path().to_owned(), tab.disk_encoding(cx));
+        if Settings::get(cx).selected_encoding(&path) != Some(encoding) {
+            Settings::update(cx, |values| values.select_encoding(&path, encoding));
         }
     }
 
@@ -755,6 +840,7 @@ impl Workspace {
         if index < self.active || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
+        self.update_index(Vec::new(), cx);
         self.save_session(cx);
         cx.emit(WorkspaceEvent::Activated);
         cx.emit(WorkspaceEvent::Changed);
@@ -829,10 +915,12 @@ impl Workspace {
                 }
                 return;
             }
-            let saved: Vec<PathBuf> = tabs
+            let mut saved: Vec<PathBuf> = tabs
                 .iter()
                 .map(|tab| tab.read(cx).path().to_owned())
                 .collect();
+            // The save can change the encoding of a document.
+            saved.extend(library.set_encodings(this.encodings(cx)));
             for tab in &tabs {
                 tab.update(cx, Tab::hold);
             }
@@ -899,6 +987,7 @@ impl Workspace {
             kept.rename(from, to);
             cx.notify();
         });
+        Settings::update(cx, |values| values.move_encodings(from, to));
         for tab in self.tabs() {
             tab.update(cx, |tab, cx| tab.moved(from, to, cx));
         }
