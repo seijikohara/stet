@@ -473,6 +473,13 @@ mod tests {
     }
 
     #[test]
+    fn changes_the_link_in_the_title_of_a_callout() {
+        let folder = Folder::new(&[("a.md", ""), ("b.md", "> [!info]- See [a](a.md)\n")]);
+        rename(&folder, "a.md", "z.md").apply().unwrap();
+        assert_eq!(folder.read("b.md"), "> [!info]- See [a](z.md)\n");
+    }
+
+    #[test]
     fn can_change_only_the_case() {
         let folder = Folder::new(&[("guide.md", ""), ("b.md", "[a](guide.md) [[guide]]")]);
         rename(&folder, "guide.md", "Guide.md").apply().unwrap();

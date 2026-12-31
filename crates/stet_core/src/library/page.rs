@@ -105,7 +105,10 @@ impl Page {
                     page.tags = front_matter.tags;
                 }
                 BlockKind::Paragraph if is_jsx && is_module_line(&block.source) => {}
-                BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Table(_) => {
+                BlockKind::Paragraph
+                | BlockKind::Heading(_)
+                | BlockKind::Table(_)
+                | BlockKind::CalloutTitle(_) => {
                     page.add_spans(block, start);
                     page.add_tags(block, start);
                 }

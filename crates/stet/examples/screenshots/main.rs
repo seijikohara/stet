@@ -265,6 +265,14 @@ const OTHER: &[(&str, Act)] = &[
         )?;
         scene.write("😀")
     }),
+    ("other-callouts", |scene| {
+        scene.open_other(
+            "memo.md",
+            b"# Memo\n\n> [!info]\n> The name is the title.\n\n\
+              > [!example]- A title with *emphasis*\n> - One\n> - Two\n\n\
+              > [!TIP]+ Another title\n> The color stays.\n",
+        )
+    }),
     ("other-missing", |scene| {
         let path = scene.folder.join("docs/lost.md");
         std::fs::write(&path, "# Lost\n\nAnother application deletes this file.\n")?;

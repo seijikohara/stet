@@ -23,6 +23,7 @@ fn outline(text: &str) -> Vec<String> {
                 BlockKind::Definition(definition) => {
                     format!("definition({}={})", definition.label, definition.target)
                 }
+                BlockKind::CalloutTitle(title) => format!("title({})", title.name),
                 kind => format!("{kind:?}").to_lowercase(),
             };
             let lines = block
@@ -207,13 +208,57 @@ fn quotes_and_callouts() {
             "> blank: ",
             "> -* p: c/d",
             "blank: ",
-            "Warning> callouttitle(warning): [!WARNING]",
+            "Warning> title(Warning): [!WARNING]",
             "Warning> p: e",
             "blank: ",
         ]
     );
     // Only the first line of the quote is a title.
     assert_eq!(outline("> [!NOTE]\n> a\n>\n> [b]\n")[3], "Note> p: [b]");
+}
+
+#[test]
+fn callouts_with_other_names() {
+    assert_eq!(
+        outline("> [!info]\n> a\n> - b\n\n> [!my-TYPE]-\n> # c\n\n> [!注意]+  A **b** #\n"),
+        [
+            "Other> title(Info): [!info]",
+            "Other> p: a",
+            "Other> -* p: b",
+            "blank: ",
+            "Other> title(My-type): [!my-TYPE]-",
+            "Other> h1: c",
+            "blank: ",
+            "Other> title(注意): A b #",
+            "blank: ",
+        ]
+    );
+    // The signs of Obsidian and a title do not change the kinds of GitHub.
+    assert_eq!(
+        outline("- > [!tip]- Use [a](b.md)\n  > > [!CAUTION] c\n  > > ---"),
+        [
+            "-* Tip> title(Tip): Use a",
+            "- Tip> Caution> title(Caution): c",
+            "- Tip> Caution> rule: ---",
+        ]
+    );
+    let front_matter = "---\na: b\n---\r\n> [!info] A\r\n> b\r\n";
+    assert_eq!(
+        outline(front_matter)[1..3],
+        ["Other> title(Info): A", "Other> p: b"]
+    );
+    for (text, expected) in [
+        ("> [!info](a.md)", "> p: !info"),
+        ("> [!info]: a", "> definition(!info=a): [!info]: a"),
+        ("> \\[!info]", "> p: [!info]"),
+        ("> a\n> [!info]", "> p: a/[!info]"),
+        ("> `[!info]`", "> p: [!info]"),
+        ("[!info]", "p: [!info]"),
+        ("> ```\n> [!info]", "> code(): [!info]"),
+        ("> [!]", "> p: [!]"),
+    ] {
+        assert_eq!(outline(text), [expected], "{text}");
+    }
 }
 
 #[test]
@@ -474,6 +519,8 @@ fn reported_text(text: &str) -> String {
     let mut is_inside_block = false;
     let mut result = String::new();
     let text = builder::with_line_feeds(text);
+    let callouts = callout::find(&text, builder::options());
+    let text = callout::as_headings(text, &callouts);
     for event in pulldown_cmark::Parser::new_ext(&text, builder::options()) {
         match event {
             Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => is_inside_block = true,
@@ -561,6 +608,7 @@ fn unusual_documents_follow_the_rules() {
         // The builder and the parser differ in these places on purpose.
         // - Marks inside a URL without marks are part of the URL.
         // - A line with only the mark of an item starts an item.
+        // - The title of a callout can end with `#`. The parser reads it as a heading.
         // The parser can lose text next to a wiki link with unusual brackets, and it
         // reports the marks of a quote inside a comment.
         let is_unfinished_item = |line: &str| {
@@ -569,10 +617,13 @@ fn unusual_documents_follow_the_rules() {
                 .iter()
                 .any(|mark| line.ends_with(mark))
         };
+        let is_title_with_sign =
+            |line: &str| line.contains("[!") && line.trim_ascii_end().ends_with('#');
         let differs = ["www.a.b", "[[", "<!--"]
             .iter()
             .any(|part| text.contains(part))
-            || text.split(['\n', '\r']).any(is_unfinished_item);
+            || text.split(['\n', '\r']).any(is_unfinished_item)
+            || text.split(['\n', '\r']).any(is_title_with_sign);
         if markdown.blocks()[0].kind != BlockKind::FrontMatter && !differs {
             assert_eq!(presented_text(&markdown), reported_text(&text), "{text:?}");
         }

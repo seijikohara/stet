@@ -173,7 +173,7 @@ The values come from a release build on December 31, 2026. These conditions appl
 - **Changes by other apps:** Stet merges them line by line. If you and another app change the same line, you select a version.
 - **Hard links:** A save replaces the file, so other hard links keep the old text. Symbolic links continue to work.
 - **Encoding:** Stet opens files in UTF-8, UTF-16 with a byte order mark, Shift_JIS, and EUC-JP. It opens no other [encodings](docs/guide.md#encodings).
-- **Callouts:** Stet knows the five callouts of GitHub. It shows other names as text.
+- **Callouts:** All callouts with a name that GitHub does not know have the same color. The signs `+` and `-` of Obsidian do not fold a callout.
 - **Writing direction:** Stet does not support languages that people write from right to left.
 - **Long paragraphs:** The editor becomes slow in a paragraph of about 100 KB without a line break.
 - **Screen readers:** VoiceOver reads the Markdown source. Above 128 KB, it reaches only the text around the insertion point.

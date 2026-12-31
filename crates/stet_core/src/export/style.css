@@ -93,8 +93,8 @@ th { background: var(--surface); }
 blockquote { margin: 1em 0; padding: 0 1em; border-left: 4px solid var(--border); color: var(--secondary); }
 blockquote > :first-child { margin-top: 0; }
 blockquote > :last-child { margin-bottom: 0; }
-.callout { color: inherit; }
-.callout > :first-child { margin-bottom: 0.25em; }
+.callout { border-color: var(--secondary); color: inherit; }
+.callout > :first-child { margin-bottom: 0.25em; color: var(--secondary); }
 .callout > :nth-child(2) { margin-top: 0; }
 .note { border-color: var(--note); }
 .note > :first-child { color: var(--note); }

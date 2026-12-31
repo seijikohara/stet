@@ -1,7 +1,7 @@
 //! Random documents for the tests of this crate.
 
 /// Parts of the notation. Every combination is a valid document.
-pub(crate) const PARTS: [&str; 49] = [
+pub(crate) const PARTS: [&str; 52] = [
     "\n",
     "\n",
     "\n\n",
@@ -21,6 +21,9 @@ pub(crate) const PARTS: [&str; 49] = [
     "10) ",
     "> ",
     ">",
+    "> [!a]- ",
+    "> [!TIP] ",
+    "> [!語]\n",
     "# ",
     "###",
     "```",

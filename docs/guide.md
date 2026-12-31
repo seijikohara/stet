@@ -497,6 +497,9 @@ Stet follows the light or dark appearance of macOS.
 | [GitHub Flavored Markdown](https://github.github.com/gfm/) | Tables, tasks, strikethrough, and web addresses without brackets |
 | Footnotes | `[^1]` in the text, and `[^1]: Text` for the footnote |
 | Callouts | `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, and `> [!CAUTION]` |
+| Callouts with other names | `> [!info]`. The name is the title, and all names have the same color. |
+| Callouts with a title | `> [!info] Title`. The text replaces the name. |
+| Callouts that fold in Obsidian | `> [!info]+` and `> [!info]-`. Stet always shows the content. |
 | Links to pages | `[[page]]`, `[[page#Heading]]`, and `[[page\|Text]]` |
 | Front matter | YAML between two lines with `---` at the start of the file |
 | HTML | Stet shows the source, and it does not run it. |

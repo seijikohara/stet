@@ -5,15 +5,14 @@
 
 use std::{borrow::Cow, iter::Peekable, ops::Range, vec};
 
-use pulldown_cmark::{
-    BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
-};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 
 use super::{
     block::{
-        Alignment, Block, BlockKind, Callout, Code, Container, Item, Link, LinkKind, Span, Style,
-        Table,
+        Alignment, Block, BlockKind, CalloutTitle, Code, Container, Item, Link, LinkKind, Span,
+        Style, Table,
     },
+    callout::{self, Heading},
     inline,
 };
 use crate::text;
@@ -63,6 +62,9 @@ pub(super) struct Builder<'a> {
     text: &'a str,
     /// The definitions of the reference links, in the order of the text.
     definitions: Peekable<vec::IntoIter<(Range<usize>, String)>>,
+    /// The first lines of the callouts that the parser does not know, in the order of the
+    /// text. The parser reports them as headings.
+    callouts: Vec<Heading>,
     /// The start of the first line that has no block yet.
     next_line: usize,
     containers: Vec<Open>,
@@ -85,6 +87,11 @@ pub(super) fn options() -> Options {
 pub(super) fn blocks(text: &str) -> Vec<Block> {
     let front_matter = front_matter_end(text).unwrap_or(0);
     let parsed = with_line_feeds(&text[front_matter..]);
+    let mut callouts = callout::find(&parsed, options());
+    let parsed = callout::as_headings(parsed, &callouts);
+    for callout in &mut callouts {
+        callout.mark = callout.mark.start + front_matter..callout.mark.end + front_matter;
+    }
     let events = Parser::new_ext(&parsed, options()).into_offset_iter();
     let in_text = |range: &Range<usize>| range.start + front_matter..range.end + front_matter;
     let mut definitions = events
@@ -97,6 +104,7 @@ pub(super) fn blocks(text: &str) -> Vec<Block> {
     let mut builder = Builder {
         text,
         definitions: definitions.into_iter().peekable(),
+        callouts,
         next_line: 0,
         containers: Vec::new(),
         lists: Vec::new(),
@@ -216,8 +224,9 @@ impl Builder<'_> {
     fn start(&mut self, tag: Tag<'_>, range: Range<usize>) {
         match tag {
             Tag::BlockQuote(kind) => {
-                let callout = kind.map(callout);
+                let callout = kind.map(callout::known);
                 self.open(Container::Quote { callout }, range.start);
+                self.set_callout();
             }
             Tag::List(first_number) => {
                 self.close_implicit_paragraph();
@@ -246,7 +255,16 @@ impl Builder<'_> {
             }
             Tag::Paragraph => self.begin(BlockKind::Paragraph, range.start),
             Tag::Heading { level, .. } => {
-                self.begin(BlockKind::Heading(heading_level(level)), range.start);
+                let kind = match self.callout_at(range.start) {
+                    // The end of the block completes the text.
+                    Some(heading) => BlockKind::CalloutTitle(CalloutTitle {
+                        callout: heading.callout,
+                        name: heading.name.clone(),
+                        text: 0..0,
+                    }),
+                    None => BlockKind::Heading(heading_level(level)),
+                };
+                self.begin(kind, range.start);
             }
             Tag::CodeBlock(kind) => {
                 let (language, is_fenced) = match &kind {
@@ -570,6 +588,15 @@ impl Builder<'_> {
         }
         match &mut leaf.kind {
             BlockKind::Heading(_) => self.mark_heading(&leaf, &lines, &starts, &mut marks),
+            BlockKind::CalloutTitle(title) => {
+                if let Some(heading) = self.callout_at(leaf.start) {
+                    let text = text::trimmed(self.text, heading.mark.end..range.end);
+                    if !text.is_empty() {
+                        marks.push(leaf.start..text.start);
+                        title.text = text.start - range.start..text.end - range.start;
+                    }
+                }
+            }
             BlockKind::Code(code) => {
                 self.mark_code(code, leaf.line_start, &lines, &starts, &mut marks)
             }
@@ -596,7 +623,10 @@ impl Builder<'_> {
         let mut spans = inline::nested(&self.text[range.clone()], spans);
         if matches!(
             kind,
-            BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Table(_)
+            BlockKind::Paragraph
+                | BlockKind::Heading(_)
+                | BlockKind::Table(_)
+                | BlockKind::CalloutTitle(_)
         ) {
             inline::add_automatic_links(&self.text[range.clone()], &mut spans);
         }
@@ -747,8 +777,8 @@ impl Builder<'_> {
                 } else {
                     BlockKind::Blank
                 }
-            } else if let Some(callout) = self.callout_title(&line) {
-                BlockKind::CalloutTitle(callout)
+            } else if let Some(title) = self.callout_title(&line) {
+                BlockKind::CalloutTitle(title)
             } else {
                 while self
                     .definitions
@@ -775,12 +805,44 @@ impl Builder<'_> {
         }
     }
 
-    /// Returns the callout when the line is its title.
-    fn callout_title(&self, line: &Range<usize>) -> Option<Callout> {
+    /// Returns the title when the line starts a callout of GitHub without another text.
+    fn callout_title(&self, line: &Range<usize>) -> Option<CalloutTitle> {
         let open = self.containers.last()?;
         match open.container {
-            Container::Quote { callout } if line.contains(&open.start) => callout,
+            Container::Quote {
+                callout: Some(callout),
+            } if line.contains(&open.start) => Some(CalloutTitle {
+                callout,
+                name: callout::name(callout).to_owned(),
+                text: 0..0,
+            }),
             _ => None,
+        }
+    }
+
+    /// Returns the first line of a callout whose name starts at a position.
+    fn callout_at(&self, position: usize) -> Option<&Heading> {
+        let index = self
+            .callouts
+            .binary_search_by_key(&position, |heading| heading.mark.start);
+        Some(&self.callouts[index.ok()?])
+    }
+
+    /// Changes the quote that starts now to a callout if its first line has a name.
+    fn set_callout(&mut self) {
+        let Some(open) = self.containers.last() else {
+            return;
+        };
+        let content = open.start + ">".len();
+        let start = content + text::indentation(&self.text[content..]);
+        let kind = self.callout_at(start).map(|heading| heading.callout);
+        if let Some(Open {
+            container: Container::Quote { callout },
+            ..
+        }) = self.containers.last_mut()
+            && callout.is_none()
+        {
+            *callout = kind;
         }
     }
 
@@ -962,16 +1024,6 @@ const fn heading_level(level: HeadingLevel) -> u8 {
         HeadingLevel::H4 => 4,
         HeadingLevel::H5 => 5,
         HeadingLevel::H6 => 6,
-    }
-}
-
-const fn callout(kind: BlockQuoteKind) -> Callout {
-    match kind {
-        BlockQuoteKind::Note => Callout::Note,
-        BlockQuoteKind::Tip => Callout::Tip,
-        BlockQuoteKind::Important => Callout::Important,
-        BlockQuoteKind::Warning => Callout::Warning,
-        BlockQuoteKind::Caution => Callout::Caution,
     }
 }
 

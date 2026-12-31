@@ -2,11 +2,13 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use super::{HtmlExport, HtmlOptions, Images, callout_title, checkbox, image, is_comment};
+use super::{HtmlExport, HtmlOptions, Images, checkbox, image, is_comment};
 use crate::{
     highlight::{TokenKind, highlight},
     library::{Heading, Page},
-    markdown::{Alignment, Block, BlockKind, Container, Link, LinkKind, Markdown, Style, Table},
+    markdown::{
+        Alignment, Block, BlockKind, Callout, Container, Link, LinkKind, Markdown, Style, Table,
+    },
     script::is_japanese,
     statistics::Statistics,
     url::{self, encode},
@@ -207,8 +209,8 @@ impl<'a> Writer<'a> {
                 None => self.push_block(block, part, starts[group.start]),
                 Some(Container::Quote { callout }) => {
                     let class = callout.map(|callout| {
-                        let name = callout_title(callout).to_lowercase();
-                        format!(" class=\"callout {name}\"")
+                        let name = callout_class(callout);
+                        format!(" class=\"callout{name}\"")
                     });
                     let class = class.filter(|_| self.is_document()).unwrap_or_default();
                     self.push(&format!("<blockquote{class}>\n"));
@@ -320,9 +322,14 @@ impl<'a> Writer<'a> {
                 }
             }
             BlockKind::Rule => self.push("<hr>\n"),
-            BlockKind::CalloutTitle(callout) => {
-                let title = callout_title(*callout);
-                self.push(&format!("<p><strong>{title}</strong></p>\n"));
+            BlockKind::CalloutTitle(title) => {
+                self.push("<p><strong>");
+                if title.text.is_empty() {
+                    self.push(&escaped(&title.name));
+                } else {
+                    self.push_text(block, part);
+                }
+                self.push("</strong></p>\n");
             }
             BlockKind::FrontMatter | BlockKind::Definition(_) | BlockKind::Blank => {}
         }
@@ -593,6 +600,18 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// Returns the class for the color of a callout.
+const fn callout_class(callout: Callout) -> &'static str {
+    match callout {
+        Callout::Note => " note",
+        Callout::Tip => " tip",
+        Callout::Important => " important",
+        Callout::Warning => " warning",
+        Callout::Caution => " caution",
+        Callout::Other => "",
+    }
+}
+
 /// Returns the number of blocks that belong to the same container at `depth`.
 fn group_length(blocks: &[Selected<'_>], depth: usize) -> usize {
     let Some(((first, _), rest)) = blocks.split_first() else {
@@ -740,6 +759,16 @@ mod tests {
                 "> [!NOTE]\n> a\n",
                 "<blockquote class=\"callout note\">\n<p><strong>Note</strong></p>\n\
                  <p>a</p>\n</blockquote>\n",
+            ),
+            (
+                "> [!info]-\n> a\n",
+                "<blockquote class=\"callout\">\n<p><strong>Info</strong></p>\n\
+                 <p>a</p>\n</blockquote>\n",
+            ),
+            (
+                "> [!NOTE]+ The *title*\n> a\n",
+                "<blockquote class=\"callout note\">\n\
+                 <p><strong>The <em>title</em></strong></p>\n<p>a</p>\n</blockquote>\n",
             ),
             (
                 "> a\n\n> b\n",
