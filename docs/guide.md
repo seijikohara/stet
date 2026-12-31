@@ -217,6 +217,7 @@ The replacement follows the rules in the list:
 - **Unsaved changes:** In an open document with unsaved changes, Stet changes only the text in the editor. The next save writes the file.
 - **Empty field:** To remove the matches, leave the field empty, and click **Replace**. <kbd>Return</kbd> has no effect in an empty field.
 - **Regular expressions:** The new text can use [groups](#replace-text-in-the-document).
+- **Running command:** A replacement does not start while another replacement, a rename, or an undo changes files. Wait for the end of the other command.
 
 To restore all files, click **Undo** in the message, or select **Edit** > **Undo Changes of Files**:
 

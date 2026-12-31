@@ -31,12 +31,15 @@ use crate::{
     ui::{
         elements::{caption, emphasized, focus_field},
         list::{self, ListState, Rows},
+        notices,
     },
 };
 
 /// The pause of the keyboard before the app searches for the lines.
 const PLAN_DELAY: Duration = Duration::from_millis(120);
 const LIST_HEIGHT: f32 = 252.;
+/// The reason for a replacement that does not start.
+const STILL_CHANGING: &str = "Another command still changes files. Wait for the end of the command, and click Replace again.";
 
 /// A row of the list. The numbers are the indexes of the file and of its line.
 #[derive(Clone, Copy, Debug)]
@@ -303,6 +306,11 @@ pub fn open(workspace: &Entity<Workspace>, query: SearchQuery, window: &mut Wind
         accepted.update(cx, |form, cx| {
             let files: Vec<_> = form.included().cloned().collect();
             if files.is_empty() {
+                return false;
+            }
+            // The app knows the encodings of the written files only after the end of a command.
+            if form.workspace.read(cx).is_changing_files() {
+                notices::inform(STILL_CHANGING, window, cx);
                 return false;
             }
             let query = form.query.clone();

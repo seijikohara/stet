@@ -1,8 +1,8 @@
 //! The replacement of text in all documents of the folder.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use stet_core::document::Encoding;
+use stet_core::{Control, document::Encoding, library::SearchQuery};
 
 use super::{
     encodings::{HALF_WIDTH, encoded},
@@ -301,6 +301,32 @@ fn another_folder_ends_the_undo(cx: &mut TestAppContext) {
     scene.click("undo-changes");
     scene.dispatch(actions::UndoFileChanges);
     assert_eq!(scene.read("b.md"), "The task.\n");
+}
+
+#[gpui_kit::test]
+fn a_replacement_starts_only_after_the_end_of_another_one(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, &FILES);
+    scene.prepare_replacement("job", "task");
+    let query = SearchQuery {
+        text: "job".into(),
+        ..SearchQuery::default()
+    };
+    let shell = scene.shell.clone();
+    // The test scheduler does not run the first replacement during the step.
+    scene.step(|window, cx| {
+        let workspace = shell.read(cx).workspace().clone();
+        workspace.update(cx, |workspace, cx| {
+            let (unsaved, control) = (HashMap::new(), Control::default());
+            let index = workspace.index().unwrap();
+            let files = index.replace(&query, "work", &unsaved, &control).unwrap();
+            workspace.replace_in_folder(files, query, window, cx);
+        });
+        window.click("replace", cx);
+        assert!(window.has_active_dialog(cx));
+        assert!(!window.notifications(cx).is_empty());
+    });
+    scene.cx.run_until_parked();
+    assert_eq!(scene.read("b.md"), "The work.\n");
 }
 
 /// Another order of the background work gives the same result.
