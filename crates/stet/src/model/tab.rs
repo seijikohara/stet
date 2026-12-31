@@ -288,7 +288,9 @@ impl Tab {
 
     /// Returns whether the disk does not contain the complete text.
     pub fn is_unsaved(&self, cx: &App) -> bool {
-        self.state == SaveState::Saving || self.differs_from_disk(cx)
+        // After another application changed the file, the app compares the text with it before
+        // the next save.
+        self.state == SaveState::Saving || self.needs_save || self.differs_from_disk(cx)
     }
 
     fn differs_from_disk(&self, cx: &App) -> bool {

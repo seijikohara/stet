@@ -45,7 +45,7 @@ impl Scene<'_> {
         self.press("enter");
     }
 
-    fn has_message(&mut self) -> bool {
+    pub(super) fn has_message(&mut self) -> bool {
         self.act(|window, cx| !window.notifications(cx).is_empty())
     }
 }
@@ -387,7 +387,8 @@ fn a_text_goes_to_a_file_that_another_application_restores(cx: &mut TestAppConte
     assert!(!scene.tab(Tab::is_modified));
 }
 
-#[gpui_kit::test]
+/// Another order of the background work gives the same result.
+#[gpui_kit::test(iterations = 10)]
 fn the_app_reads_a_file_again_after_a_problem(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("a.md", "One.\n")]);
     scene.open("a.md", "One");
