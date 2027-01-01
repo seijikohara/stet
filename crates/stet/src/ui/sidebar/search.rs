@@ -225,6 +225,12 @@ impl Rows for Search {
         .into()
     }
 
+    // macOS does not get the state of `aria_expanded`.
+    fn description(&self, index: usize, _: &App) -> Option<SharedString> {
+        let is_open = self.is_expanded(index)?;
+        Some(if is_open { "Expanded" } else { "Collapsed" }.into())
+    }
+
     fn render_row(&self, index: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let row = h_flex()
             .size_full()

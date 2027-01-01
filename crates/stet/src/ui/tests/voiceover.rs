@@ -62,6 +62,9 @@ fn voiceover_reads_the_texts_around_the_document(cx: &mut TestAppContext) {
     scene.expect_spoken(&["Write “To”.", "To", "Wordy phrases"]);
     scene.press("escape cmd-3");
     scene.expect_spoken(&["No broken links", "Every link in this folder has a target."]);
+    scene.press("shift-cmd-f");
+    scene.input("Two");
+    scene.expect_spoken(&["b.md, 1 line", "Expanded", "Line 1: Two."]);
 }
 
 #[gpui_kit::test]
