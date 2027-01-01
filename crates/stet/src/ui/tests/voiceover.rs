@@ -100,6 +100,11 @@ fn voiceover_reads_the_rows_of_the_command_palette(cx: &mut TestAppContext) {
     scene.expect_spoken(&["Nothing matches the search"]);
     scene.press("escape escape cmd-p");
     scene.expect_spoken(&["Documents, a.md, sub"]);
+    scene.press("escape");
+    scene.open("sub/a.md", "One");
+    scene.input("# First\n\n##\n\n");
+    scene.press("shift-cmd-o");
+    scene.expect_spoken(&["Headings, First, #", "Empty heading, ##"]);
 }
 
 #[gpui_kit::test]
