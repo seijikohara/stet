@@ -98,16 +98,23 @@ fn voiceover_reads_the_rows_of_the_command_palette(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, &[("sub/a.md", "One line.\n")]);
     scene.press("cmd-k");
     // The first row also names the group.
-    scene.expect_spoken(&["File, New document, ⌘N", "Go to file…, ⌘P"]);
+    scene.expect_spoken(&["New document, ⌘N, File", "Go to file…, ⌘P"]);
     scene.input("no such command");
     scene.expect_spoken(&["Nothing matches the search"]);
     scene.press("escape escape cmd-p");
-    scene.expect_spoken(&["Documents, a.md, sub"]);
+    scene.expect_spoken(&["a.md, sub, Documents"]);
     scene.press("escape");
     scene.open("sub/a.md", "One");
     scene.input("# First\n\n##\n\n");
     scene.press("shift-cmd-o");
-    scene.expect_spoken(&["Headings, First, #", "Empty heading, ##"]);
+    scene.expect_spoken(&["First, #, Headings", "Empty heading, ##"]);
+    scene.press("escape");
+    scene.dispatch(actions::SwitchFolder);
+    // The row also contains the path of the temporary folder.
+    let spoken = scene.spoken();
+    let is_current =
+        |text: &String| text.starts_with("docs, ") && text.ends_with(", Current, Folders");
+    assert!(spoken.iter().any(is_current), "{spoken:#?}");
 }
 
 #[gpui_kit::test]

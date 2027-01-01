@@ -319,11 +319,13 @@ impl Render for Palette {
                 // VoiceOver reads only the label of a row. The title of the group has no node,
                 // so the first row also names the group.
                 let title = (position == 0).then_some(&entry.group);
+                let current = SharedString::new_static("Current");
                 let texts = [
-                    title,
                     Some(&entry.label),
                     Some(&entry.detail),
+                    entry.is_checked.then_some(&current),
                     shortcut.as_ref(),
+                    title,
                 ];
                 let texts: Vec<_> = texts
                     .into_iter()
