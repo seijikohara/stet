@@ -16,6 +16,7 @@ mod saving;
 mod settings;
 mod spelling;
 mod tabs;
+mod voiceover;
 
 use std::{
     fs,

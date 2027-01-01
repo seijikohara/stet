@@ -8,7 +8,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use stet_core::library::Page;
+use stet_core::library::{Heading, Page};
 
 use crate::{
     assets::IconName,
@@ -68,6 +68,14 @@ impl Outline {
     }
 }
 
+fn title(heading: &Heading) -> SharedString {
+    if heading.text.is_empty() {
+        "Empty heading".into()
+    } else {
+        heading.text.clone().into()
+    }
+}
+
 impl Rows for Outline {
     const LABEL: &'static str = "Outline";
 
@@ -90,7 +98,7 @@ impl Rows for Outline {
     fn label(&self, index: usize, cx: &App) -> SharedString {
         self.page(cx)
             .and_then(|page| page.headings.get(index))
-            .map(|heading| heading.text.clone().into())
+            .map(title)
             .unwrap_or_default()
     }
 
@@ -114,11 +122,7 @@ impl Rows for Outline {
                     .min_w_0()
                     .truncate()
                     .when(depth == 0, |this| this.font_medium())
-                    .child(if heading.text.is_empty() {
-                        "Empty heading".to_owned()
-                    } else {
-                        heading.text.clone()
-                    }),
+                    .child(title(heading)),
             )
             .into_any_element()
     }

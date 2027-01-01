@@ -7,7 +7,7 @@ use gpui_kit::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, alert::Alert, button::Button, h_flex,
         v_flex,
     },
-    div, px, relative,
+    div, px, relative, text,
 };
 
 use super::elements::caption;
@@ -23,6 +23,7 @@ use crate::{
 const VERSION_HEIGHT: f32 = 120.;
 /// The opacity of the color behind a band.
 const BAND_OPACITY: f32 = 0.08;
+const USE_VERSION: &str = "Use this version";
 
 /// Returns the band for a document that differs from its file in a way that the user has
 /// to decide on.
@@ -38,7 +39,7 @@ pub fn render(tab: &Entity<Tab>, cx: &App) -> Option<AnyElement> {
         .flex_1()
         .min_w_0()
         .gap_2()
-        .child(div().flex_1().min_w_0().child(message))
+        .child(div().flex_1().min_w_0().child(text!(message)))
         .child(
             Button::new("save-again")
                 .outline()
@@ -119,13 +120,18 @@ fn conflict(tab: &Entity<Tab>, cx: &App) -> impl IntoElement + use<> {
                 h_flex()
                     .justify_between()
                     .gap_2()
-                    .child(div().text_size(BODY).font_medium().child(title))
+                    .child(
+                        div()
+                            .text_size(BODY)
+                            .font_medium()
+                            .child(text!(id = title, title)),
+                    )
                     .child(
                         Button::new(id)
                             .outline()
                             .small()
-                            .label("Use this version")
-                            .accessibility_label(format!("Use {title}"))
+                            .label(USE_VERSION)
+                            .accessibility_label(format!("{USE_VERSION}: {title}"))
                             .on_click(move |_, window, cx| {
                                 tab.update(cx, |tab, cx| {
                                     tab.resolve_conflict(0, uses_theirs, window, cx);
@@ -149,7 +155,9 @@ fn conflict(tab: &Entity<Tab>, cx: &App) -> impl IntoElement + use<> {
                     .child(if text.is_empty() {
                         caption("This version has no text here", cx).into_any_element()
                     } else {
-                        div().child(text.trim_end().to_owned()).into_any_element()
+                        div()
+                            .child(text!(text.trim_end().to_owned()))
+                            .into_any_element()
                     }),
             )
     };

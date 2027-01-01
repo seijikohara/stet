@@ -22,7 +22,7 @@ use crate::{
     model::{NoteKind, Workspace, WorkspaceEvent, workspace::Target},
     theme::BODY,
     ui::{
-        elements::{caption, empty, quiet_icon},
+        elements::{button_caption, caption, empty, quiet_icon},
         list::{self, ListState, Rows},
         margin,
     },
@@ -191,8 +191,8 @@ impl Rows for Problems {
                             .truncate()
                             .child(row.title.clone()),
                     )
-                    .child(caption(row.place.clone(), cx).truncate())
-                    .child(caption(row.reason.clone(), cx).truncate()),
+                    .child(button_caption(row.place.clone(), cx).truncate())
+                    .child(button_caption(row.reason.clone(), cx).truncate()),
             )
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(explanation.clone()).build(window, cx)

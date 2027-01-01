@@ -9,7 +9,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         dialog::DialogEntrance,
     },
-    div, px, relative,
+    div, px, relative, text,
 };
 
 use super::{Perform, WIDTH, footer};
@@ -107,7 +107,7 @@ fn open(
                 div()
                     .text_size(BODY)
                     .line_height(relative(1.5))
-                    .child(explanation.clone()),
+                    .child(text!(explanation.clone())),
             )
             .on_ok(move |_, window, cx| on_key(window, cx))
             .footer(footer(

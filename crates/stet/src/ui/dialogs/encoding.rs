@@ -3,14 +3,14 @@
 use std::path::Path;
 
 use gpui_kit::{
-    App, Entity, ParentElement as _, Styled as _, Window,
+    App, Entity, InteractiveElement as _, ParentElement as _, Styled as _, Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
         button::Button,
         dialog::{DialogEntrance, DialogFooter},
         h_flex, v_flex,
     },
-    div, px, relative,
+    div, px, relative, text,
 };
 
 use super::{WIDTH, cancel};
@@ -43,11 +43,12 @@ pub fn ask(
             let known = preview.known.clone();
             let label = known.encoding.label();
             v_flex()
+                .id(("version", index))
                 .gap_2()
                 .child(
                     h_flex()
                         .justify_between()
-                        .child(div().text_size(BODY).font_medium().child(label))
+                        .child(div().text_size(BODY).font_medium().child(text!(label)))
                         .child(
                             Button::new(("encoding", index))
                                 .outline()
@@ -72,7 +73,7 @@ pub fn ask(
                         .bg(theme.muted)
                         .text_size(BODY)
                         .line_height(relative(1.5))
-                        .child(preview.text.clone()),
+                        .child(text!(preview.text.clone())),
                 )
         });
         dialog
@@ -82,11 +83,16 @@ pub fn ask(
             .child(
                 v_flex()
                     .gap_4()
-                    .child(div().text_size(BODY).line_height(relative(1.5)).child(
-                        "Stet is not sure about the encoding of the file. Select the \
+                    .child(
+                        div()
+                            .text_size(BODY)
+                            .line_height(relative(1.5))
+                            .child(text!(
+                                "Stet is not sure about the encoding of the file. Select the \
                                  correct text. If no text is correct, convert the file to UTF-8 \
-                                 in another app.",
-                    ))
+                                 in another app."
+                            )),
+                    )
                     .children(versions),
             )
             .footer(DialogFooter::new().child(div().flex_none().child(cancel())))

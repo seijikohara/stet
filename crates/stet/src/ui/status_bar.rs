@@ -8,7 +8,7 @@ use gpui_kit::{
         h_flex,
         status_bar::StatusBar,
     },
-    px,
+    px, text,
 };
 use stet_core::document::LineEnding;
 
@@ -60,14 +60,14 @@ pub fn render(tab: &Entity<Tab>, cx: &App) -> impl IntoElement + use<> {
     };
     let group = || h_flex().gap_4();
     let left = group()
-        .child(length)
-        .child(format::reading_time(statistics.reading_time()))
-        .children(state);
+        .child(text!(length))
+        .child(text!(format::reading_time(statistics.reading_time())))
+        .children(state.map(|state| text!(state)));
     let right = group()
         .children(findings)
-        .child(format!("Line {line}, column {column}"))
-        .child(encoding)
-        .child(line_ending);
+        .child(text!(format!("Line {line}, column {column}")))
+        .child(text!(encoding))
+        .child(text!(line_ending));
     StatusBar::new()
         .flex_none()
         .h(px(HEIGHT))

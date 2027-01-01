@@ -26,7 +26,7 @@ use crate::{
     ui::{
         card::keep_words,
         document::show_note,
-        elements::{caption, empty},
+        elements::{button_caption, empty},
         list::{self, ListState, Rows, TALL_ROW_HEIGHT},
         margin,
     },
@@ -139,7 +139,6 @@ impl Review {
             Radio::new(label)
                 .small()
                 .label(format!("{label} {}", format::digits(count)))
-                .accessibility_label(format!("{label}, {count}"))
                 .when(filter == self.filter, |radio| {
                     // The group ignores a click on the selected filter, which starts the list
                     // again at its first row.
@@ -205,6 +204,12 @@ impl Rows for Review {
             .and_then(|tab| tab.read(cx).notes().get(self.rows[index]));
         note.map(|note| note.finding.reason.clone().into())
             .unwrap_or_default()
+    }
+
+    fn description(&self, index: usize, cx: &App) -> Option<SharedString> {
+        let tab = self.tab(cx)?.read(cx);
+        let note = tab.notes().get(self.rows[index])?;
+        Some(quote(tab, note, cx).into())
     }
 
     fn render_row(&self, index: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -279,7 +284,7 @@ impl Rows for Review {
                             )
                             .child(buttons),
                     )
-                    .child(caption(note.finding.reason.clone(), cx).truncate()),
+                    .child(button_caption(note.finding.reason.clone(), cx).truncate()),
             )
             .into_any_element()
     }
