@@ -27,7 +27,7 @@ use crate::{
     theme::BODY,
     ui::{
         dialogs,
-        elements::{caption, emphasized, empty, focus_field, quiet_icon},
+        elements::{button_caption, caption, emphasized, empty, focus_field, quiet_icon},
         find,
         list::{self, ListState, Rows},
     },
@@ -225,6 +225,12 @@ impl Rows for Search {
         .into()
     }
 
+    // macOS does not get the state of `aria_expanded`.
+    fn description(&self, index: usize, _: &App) -> Option<SharedString> {
+        let is_open = self.is_expanded(index)?;
+        Some(if is_open { "Expanded" } else { "Collapsed" }.into())
+    }
+
     fn render_row(&self, index: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let row = h_flex()
             .size_full()
@@ -248,7 +254,7 @@ impl Rows for Search {
                             .font_medium()
                             .child(format::name(path)),
                     )
-                    .child(caption(format::digits(*count), cx).flex_none())
+                    .child(button_caption(format::digits(*count), cx).flex_none())
                     .into_any_element()
             }
             Row::Result { excerpt, .. } => {
@@ -350,7 +356,9 @@ impl Render for Search {
                     }))
                     .children(self.omission(cx).map(|omission| {
                         // The label of a button has one line, and the sidebar is narrow.
-                        let text = caption(omission.clone(), cx).w_full().whitespace_normal();
+                        let text = button_caption(omission.clone(), cx)
+                            .w_full()
+                            .whitespace_normal();
                         Button::new("uncertain-documents")
                             .ghost()
                             .xsmall()

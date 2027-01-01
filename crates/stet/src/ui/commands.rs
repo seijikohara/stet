@@ -9,6 +9,7 @@ use stet_editor::{Command, InlineFormat, Run, Side};
 use super::{
     Shell,
     palette::{self, Entry},
+    panel::heading_title,
 };
 use crate::{
     actions::{
@@ -74,7 +75,7 @@ impl Shell {
                 Entry::call(
                     "Headings",
                     IconName::Heading,
-                    heading.text.clone(),
+                    heading_title(heading),
                     move |window, cx| {
                         workspace.update(cx, |workspace, cx| {
                             workspace.show_target(Target::Range(start..start), window, cx);

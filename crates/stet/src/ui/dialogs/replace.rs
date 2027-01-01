@@ -29,7 +29,7 @@ use crate::{
     model::Workspace,
     theme::BODY,
     ui::{
-        elements::{caption, emphasized, focus_field},
+        elements::{button_caption, caption, emphasized, focus_field},
         list::{self, ListState, Rows},
         notices,
     },
@@ -239,7 +239,7 @@ impl Rows for ReplaceForm {
                         .font_medium()
                         .child(self.name(file, cx)),
                 )
-                .child(caption(
+                .child(button_caption(
                     format::digits(self.files()[file].replacements.len()),
                     cx,
                 ))

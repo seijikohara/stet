@@ -18,7 +18,7 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         v_flex,
     },
-    div, px,
+    div, px, text,
 };
 use stet_core::{
     Control,
@@ -31,7 +31,7 @@ use crate::{
     format,
     model::{Workspace, workspace::explain_uncertain},
     theme::BODY,
-    ui::elements::{caption, focus_field, quiet_icon},
+    ui::elements::{button_caption, caption, focus_field, quiet_icon},
 };
 
 /// The pause of the keyboard before the app searches for links.
@@ -138,17 +138,18 @@ impl Render for RenameForm {
             }
             Ok(plan) => {
                 let index = self.workspace.read(cx).index();
-                let rows = plan.edits.iter().map(|edit| {
+                let rows = plan.edits.iter().enumerate().map(|(position, edit)| {
                     let name = index.map_or_else(
                         || format::path(&edit.path),
                         |index| index.relative(&edit.path),
                     );
                     h_flex()
+                        .id(("edit", position))
                         .h_7()
                         .gap_2()
                         .text_size(BODY)
                         .child(quiet_icon(IconName::FileText, cx).flex_none())
-                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .child(div().flex_1().min_w_0().truncate().child(text!(name)))
                         .child(caption(format::count(edit.replacements.len(), "link"), cx))
                 });
                 v_flex()
@@ -187,7 +188,7 @@ impl Render for RenameForm {
             .child(Input::new(&self.input).aria_label("Name"))
             .child(explanation)
             .children(uncertain.map(|text| {
-                caption(text.clone(), cx)
+                button_caption(text.clone(), cx)
                     .id("uncertain")
                     .test_support()
                     .role(Role::Status)

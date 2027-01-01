@@ -618,6 +618,7 @@ Stet follows the light or dark appearance of macOS.
 | Drafts | `~/Library/Application Support/Stet/Drafts` |
 | The kept places, with the sentence and the path of the file | `~/Library/Application Support/Stet/kept.json` |
 | The settings, the last folders and documents, the remembered encodings with the path and a checksum of each file, and the position of the window | `~/Library/Preferences/io.github.seijikohara.stet.plist` |
+| The process ID of the running app. Stet locks the file, and therefore runs only once. | `io.github.seijikohara.stet.lock` in the temporary folder of your account (`$TMPDIR`) |
 
 - **Damaged file:** If Stet cannot read a part of `kept.json`, Stet uses the rest, and keeps the original as `kept-unreadable.json`.
 - **Network:** Stet does not use the network, and does not load images from the Internet. Stet passes external links to your web browser or another app.

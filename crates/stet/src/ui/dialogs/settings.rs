@@ -1,23 +1,27 @@
 //! The settings, and the information about the app.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window,
+    App, AppContext as _, Axis, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Text, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         button::Button,
         dialog::DialogEntrance,
         h_flex,
         input::{Input, InputEvent, InputState},
+        label::Label,
         radio::{Radio, RadioGroup},
         setting::{
-            SettingField, SettingGroup, SettingItem, SettingPage, Settings as Pages, SettingsState,
+            RenderOptions, SettingGroup, SettingItem, SettingPage, Settings as Pages, SettingsState,
         },
+        switch::Switch,
         v_flex,
     },
-    div, px, relative,
+    div,
+    prelude::FluentBuilder as _,
+    px, relative, text,
 };
 use stet_review::{Language, Rule, Term};
 
@@ -184,7 +188,7 @@ impl SettingsView {
     fn kept_group(&self, cx: &Context<Self>) -> SettingGroup {
         let kept = self.kept.clone();
         let count = kept.read(cx).count();
-        let clear = SettingField::render(move |_, _, _| {
+        let clear = move |_: &RenderOptions, _: &App| {
             let kept = kept.clone();
             Button::new("clear-kept")
                 .outline()
@@ -197,11 +201,12 @@ impl SettingsView {
                         cx.notify();
                     });
                 })
-        });
-        SettingGroup::new().title("Kept places").item(
-            SettingItem::new(format::count(count, "place"), clear)
-                .description("Stet does not mark the places that you decided to keep."),
-        )
+        };
+        SettingGroup::new().title("Kept places").item(setting(
+            format::count(count, "place"),
+            "Stet does not mark the places that you decided to keep.",
+            clear,
+        ))
     }
 }
 
@@ -229,10 +234,11 @@ impl Render for SettingsView {
 fn editor_page() -> SettingPage {
     let text = SettingGroup::new()
         .title("Text")
-        .item(
-            SettingItem::new("Text size", SettingField::render(|_, _, cx| text_size(cx)))
-                .description("The size of the text in a document."),
-        )
+        .item(setting(
+            "Text size",
+            "The size of the text in a document.",
+            |_, cx| text_size(cx),
+        ))
         .item(choice(
             "Text width",
             "The number of characters in a line.",
@@ -301,7 +307,7 @@ fn text_size(cx: &App) -> impl IntoElement + use<> {
                 .w_8()
                 .text_center()
                 .text_size(BODY)
-                .child(size.to_string()),
+                .child(text!(size.to_string())),
         )
         .child(
             icon_button("larger", IconName::Plus, "Larger text")
@@ -337,19 +343,20 @@ fn rule(rule: Rule) -> SettingItem {
 /// Shows the terms of the glossary with their replacements.
 fn terms(terms: &[Term], cx: &App) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
-    let word = |text: String| div().flex_1().min_w_0().truncate().child(text);
+    let word = |text: Text| div().flex_1().min_w_0().truncate().child(text);
     let list = terms.iter().enumerate().map(|(index, term)| {
         let avoid = term.avoid.clone();
         let replacement = if term.prefer.is_empty() {
-            word("No replacement".to_owned()).text_color(muted)
+            word(text!("No replacement")).text_color(muted)
         } else {
-            word(term.prefer.clone())
+            word(text!(term.prefer.clone()))
         };
         h_flex()
+            .id(("term", index))
             .h_8()
             .gap_2()
             .text_size(BODY)
-            .child(word(term.avoid.clone()))
+            .child(word(text!(term.avoid.clone())))
             .child(replacement)
             .child(
                 icon_button(
@@ -368,6 +375,52 @@ fn terms(terms: &[Term], cx: &App) -> impl IntoElement + use<> {
     v_flex().children(list)
 }
 
+/// Returns a setting with a control on the right, or below the texts in a narrow dialog.
+///
+/// VoiceOver does not read the description of [`SettingItem::new`]. The function shows the
+/// same layout with a node for each text.
+fn setting<E: IntoElement>(
+    title: impl Into<SharedString>,
+    explanation: impl Into<SharedString>,
+    control: impl Fn(&RenderOptions, &App) -> E + 'static,
+) -> SettingItem {
+    let (title, explanation) = (title.into(), explanation.into());
+    let words = [title.clone(), explanation.clone()];
+    SettingItem::render(move |options, _, cx| {
+        let is_narrow = options.layout() == Axis::Vertical;
+        let texts = v_flex()
+            .map(|this| {
+                if is_narrow {
+                    this.w_full()
+                } else {
+                    this.flex_1().max_w_3_5()
+                }
+            })
+            .child(Label::new(title.clone()).text_sm())
+            .child(
+                div()
+                    .size_full()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text!(explanation.clone())),
+            );
+        div()
+            .w_full()
+            .map(|this| {
+                if is_narrow {
+                    this.v_flex()
+                } else {
+                    this.h_flex().justify_between()
+                }
+            })
+            .gap_3()
+            .child(texts)
+            .child(div().id("field").child(control(options, cx)))
+    })
+    // The search of the settings compares the words.
+    .keywords(words)
+}
+
 /// Returns a setting that is on or off. The test and VoiceOver find the switch by `title`.
 fn switch(
     title: &'static str,
@@ -375,13 +428,16 @@ fn switch(
     get: impl Fn(&Values) -> bool + 'static,
     set: impl Fn(&mut Values, bool) + 'static,
 ) -> SettingItem {
-    let field = SettingField::switch(
-        move |cx| get(Settings::get(cx)),
-        move |is_on, cx| Settings::update(cx, |values| set(values, is_on)),
-    );
-    SettingItem::new(title, field)
-        .id(title)
-        .description(explanation.into())
+    let set = Rc::new(set);
+    setting(title, explanation, move |options, cx| {
+        let set = set.clone();
+        Switch::new("check")
+            .accessibility_label(title)
+            .checked(get(Settings::get(cx)))
+            .with_size(options.size())
+            .on_click(move |is_on, _, cx| Settings::update(cx, |values| set(values, *is_on)))
+    })
+    .id(title)
 }
 
 /// Returns a setting with a fixed list of values.
@@ -393,7 +449,7 @@ fn choice<T: Copy + PartialEq + 'static>(
     set: fn(&mut Values, T),
 ) -> SettingItem {
     let options = options.to_vec();
-    let field = SettingField::render(move |_, _, cx| {
+    let control = move |_: &RenderOptions, cx: &App| {
         let selected = get(Settings::get(cx));
         let values: Vec<T> = options.iter().map(|(value, _)| *value).collect();
         let position = values.iter().position(|value| *value == selected);
@@ -409,10 +465,8 @@ fn choice<T: Copy + PartialEq + 'static>(
                     Settings::update(cx, |settings| set(settings, *value));
                 }
             })
-    });
-    SettingItem::new(title, field)
-        .id(title)
-        .description(explanation)
+    };
+    setting(title, explanation, control).id(title)
 }
 
 /// Shows the settings.
@@ -464,7 +518,12 @@ pub fn about(window: &mut Window, cx: &mut App) {
                     .child(
                         v_flex()
                             .gap_1()
-                            .child(div().text_size(TITLE).font_semibold().child(version()))
+                            .child(
+                                div()
+                                    .text_size(TITLE)
+                                    .font_semibold()
+                                    .child(text!(version())),
+                            )
                             .child(caption("Free software under the MIT License", cx)),
                     )
                     .child(
@@ -472,10 +531,10 @@ pub fn about(window: &mut Window, cx: &mut App) {
                             .text_size(BODY)
                             .line_height(relative(1.5))
                             .text_color(cx.theme().muted_foreground)
-                            .child(
+                            .child(text!(
                                 "Editors write “stet” in a margin to keep a text as it is. \
-                                 Stet reviews your documents on this Mac, and sends nothing.",
-                            ),
+                                 Stet reviews your documents on this Mac, and sends nothing."
+                            )),
                     )
                     .child(
                         h_flex()

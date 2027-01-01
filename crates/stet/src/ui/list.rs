@@ -85,6 +85,10 @@ pub trait Rows: Render + Sized {
     }
     /// Returns the text of a row for VoiceOver.
     fn label(&self, index: usize, cx: &App) -> SharedString;
+    /// Returns the text that VoiceOver reads after the label.
+    fn description(&self, _: usize, _: &App) -> Option<SharedString> {
+        None
+    }
     fn render_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement;
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>);
 }
@@ -162,6 +166,7 @@ fn render_row<V: Rows>(
     let is_focused = view.list().is_focused_row(index, window);
     let is_enabled = view.is_enabled(index);
     let label = view.label(index, cx);
+    let description = view.description(index, cx);
     let content = view.render_row(index, window, cx);
     let theme = cx.theme();
     let mark = crate::theme::mark(cx);
@@ -171,6 +176,9 @@ fn render_row<V: Rows>(
         .group("row")
         .role(Role::ListItem)
         .aria_label(label)
+        .when_some(description, |this, description| {
+            this.aria_description(description)
+        })
         .aria_selected(is_current)
         .when_some(view.is_expanded(index), |this, is_expanded| {
             this.aria_expanded(is_expanded)

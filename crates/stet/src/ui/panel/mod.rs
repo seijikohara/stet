@@ -11,6 +11,7 @@ use gpui_kit::{
     div,
 };
 
+pub use self::outline::heading_title;
 use self::{links::Links, outline::Outline, review::Review};
 use super::elements::page_tabs;
 use crate::model::Workspace;

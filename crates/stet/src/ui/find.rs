@@ -23,7 +23,7 @@ use stet_core::{
 };
 use stet_editor::{Command, Run};
 
-use super::elements::{caption, focus_field, icon_button};
+use super::elements::{button_caption, focus_field, icon_button};
 use crate::{
     actions::{Dismiss, FIND_CONTEXT, FindNext, FindPrevious, WINDOW_CONTEXT, dispatch},
     assets::IconName,
@@ -354,7 +354,7 @@ impl FindBar {
             let (current, count) = (format::digits(current + 1), format::digits(results.len()));
             format!("{current} of {count}").into()
         };
-        caption(status.clone(), cx)
+        button_caption(status.clone(), cx)
             .id("find-status")
             .test_support()
             .role(Role::Status)
