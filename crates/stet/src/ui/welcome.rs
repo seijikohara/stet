@@ -11,10 +11,10 @@ use gpui_kit::{
         empty::EmptyContent,
         h_flex, v_flex,
     },
-    div, px, relative,
+    div, px, relative, text,
 };
 
-use super::elements::{caption, empty, quiet_icon};
+use super::elements::{Described as _, button_caption, caption, empty, quiet_icon};
 use crate::{
     actions::{GoToFile, NewDocument, OpenFile, OpenFolder, WINDOW_CONTEXT, dispatch},
     assets::IconName,
@@ -24,6 +24,7 @@ use crate::{
     theme::{BODY, TITLE},
 };
 
+const TITLE_TEXT: &str = "Open a folder with documents";
 const WIDTH: f32 = 480.;
 /// The list of folders contains the other folders.
 const LIST_LENGTH: usize = 6;
@@ -94,19 +95,20 @@ fn start(workspace: &Entity<Workspace>, cx: &App) -> AnyElement {
                             div()
                                 .id("title")
                                 .role(Role::Heading)
+                                .aria_label(TITLE_TEXT)
                                 .text_size(TITLE)
                                 .font_semibold()
-                                .child("Open a folder with documents"),
+                                .child(TITLE_TEXT),
                         )
                         .child(
                             div()
                                 .text_size(BODY)
                                 .line_height(relative(1.5))
                                 .text_color(theme.muted_foreground)
-                                .child(
+                                .child(text!(
                                     "Drop a folder or a Markdown file on this window. Stet reviews \
-                                     your text, and puts its marks in the margin.",
-                                ),
+                                     your text, and puts its marks in the margin."
+                                )),
                         ),
                 )
                 .child(
@@ -167,6 +169,7 @@ fn folder_row(
         .w_full()
         .px_2()
         .accessibility_label(format!("Open {name}"))
+        .accessibility_description(location.clone())
         .child(
             h_flex()
                 .w_full()
@@ -175,7 +178,7 @@ fn folder_row(
                 .text_size(BODY)
                 .child(quiet_icon(IconName::Folder, cx))
                 .child(div().flex_none().max_w_1_2().truncate().child(name))
-                .child(caption(location, cx).min_w_0().truncate()),
+                .child(button_caption(location, cx).min_w_0().truncate()),
         )
         .on_click(move |_, _, cx| open(&workspace, &folder, cx))
 }

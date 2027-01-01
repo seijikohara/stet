@@ -1,10 +1,11 @@
 //! Small elements that several parts of the window share.
 
-use std::ops::Range;
+use std::{ops::Range, panic::Location};
 
 use gpui_kit::{
-    App, Div, ElementId, Entity, HighlightStyle, InteractiveElement, ParentElement as _, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    App, Div, ElementId, Entity, HighlightStyle, InteractiveElement, Interactivity,
+    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement, Styled as _,
+    StyledText, Text, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -14,7 +15,7 @@ use gpui_kit::{
         spinner::Spinner,
         tab::{Tab, TabBar},
     },
-    div, px,
+    div, px, text,
 };
 
 use stet_core::library::Excerpt;
@@ -28,11 +29,52 @@ use crate::{
 const EXPLANATION_WIDTH: f32 = 440.;
 
 /// Shows secondary information.
+///
+/// The place of the call identifies the text for VoiceOver. A call that runs several times
+/// needs a parent with a different ID each time.
+#[track_caller]
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
+    let id = ElementId::CodeLocation(*Location::caller());
+    caption_style(cx).child(Text::new(id, text.into()))
+}
+
+/// Creates a [`caption`] inside an element with a name, such as a button or a row.
+///
+/// VoiceOver reads only the name and the description of such an element. The caller adds the
+/// text to one of them.
+pub fn button_caption(text: impl Into<SharedString>, cx: &App) -> Div {
+    caption_style(cx).child(text.into())
+}
+
+fn caption_style(cx: &App) -> Div {
     div()
         .text_size(CAPTION)
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+}
+
+/// Gives a button a description for VoiceOver.
+pub trait Described {
+    /// Sets the text that VoiceOver reads after the name.
+    fn accessibility_description(self, description: impl Into<SharedString>) -> Self;
+}
+
+impl Described for Button {
+    fn accessibility_description(mut self, description: impl Into<SharedString>) -> Self {
+        // The button of the library has no such method. Its tooltip also sets the
+        // description, but the tooltip is visible.
+        struct Node<'a>(&'a mut Button);
+
+        impl InteractiveElement for Node<'_> {
+            fn interactivity(&mut self) -> &mut Interactivity {
+                self.0.interactivity()
+            }
+        }
+
+        impl StatefulInteractiveElement for Node<'_> {}
+
+        Node(&mut self).aria_description(description);
+        self
+    }
 }
 
 /// Shows an icon in the color of secondary information.
@@ -51,7 +93,7 @@ pub fn empty(
     let media = EmptyMedia::new()
         .with_variant(EmptyMediaVariant::Icon)
         .child(Icon::new(icon));
-    let (title, explanation) = (title.into(), explanation.into());
+    let (title, explanation) = (text!(title), text!(explanation));
     Empty::new().size_full().header(
         EmptyHeader::new()
             .max_w(px(EXPLANATION_WIDTH))
@@ -71,7 +113,7 @@ pub fn reading(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_size(BODY)
         .text_color(cx.theme().muted_foreground)
         .child(Spinner::new().small())
-        .child(text.into())
+        .child(text!(text))
 }
 
 /// Returns a button with only an icon. The tooltip and VoiceOver use `label`.
@@ -140,7 +182,8 @@ pub fn focus_field(
 const MATCH_START: usize = 12;
 
 /// Shows a line with emphasized matches. A long start is left out, so that the first
-/// match stays visible in a narrow list.
+/// match stays visible in a narrow list. The name of the row contains the complete line for
+/// VoiceOver.
 pub fn emphasized(excerpt: &Excerpt, style: HighlightStyle) -> StyledText {
     let (text, matches) = shortened(excerpt);
     StyledText::new(text).with_highlights(matches.into_iter().map(|range| (range, style)))

@@ -22,7 +22,7 @@ use crate::{
     },
     theme::{BODY, CAPTION},
     ui::{
-        elements::{caption, emphasized, empty, quiet_icon},
+        elements::{button_caption, emphasized, empty, quiet_icon},
         list::{self, ListState, Rows, TALL_ROW_HEIGHT},
     },
 };
@@ -232,7 +232,7 @@ impl Rows for Links {
                 .items_end()
                 .px_1p5()
                 .pb_1()
-                .child(caption(title.clone(), cx))
+                .child(button_caption(title.clone(), cx))
                 .into_any_element(),
             Row::From { backlink, title } => {
                 let style = HighlightStyle {
@@ -254,7 +254,7 @@ impl Rows for Links {
                 explanation,
                 ..
             } => {
-                let second = caption(explanation.clone(), cx).truncate();
+                let second = button_caption(explanation.clone(), cx).truncate();
                 line(*icon, title, second.into_any_element())
             }
         }

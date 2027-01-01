@@ -16,7 +16,7 @@ use gpui_kit::{
     },
     deferred, div,
     prelude::FluentBuilder as _,
-    px, relative,
+    px, relative, text,
 };
 use stet_editor::MarkPosition;
 
@@ -112,14 +112,14 @@ fn explanation(tab: &Entity<Tab>, index: usize, cx: &App) -> impl IntoElement + 
                         .text_size(BODY)
                         .line_height(relative(1.45))
                         .font_medium()
-                        .child(note.finding.reason.clone()),
+                        .child(text!(note.finding.reason.clone())),
                 )
                 .child(
                     div()
                         .text_size(BODY)
                         .line_height(relative(1.45))
                         .text_color(cx.theme().muted_foreground)
-                        .child(note.finding.advice.clone()),
+                        .child(text!(note.finding.advice.clone())),
                 ),
         )
 }
@@ -147,10 +147,10 @@ fn change(tab: &Entity<Tab>, index: usize, cx: &App) -> Option<impl IntoElement 
                         div()
                             .line_through()
                             .text_color(theme.muted_foreground)
-                            .child(visible(old)),
+                            .child(text!(visible(old))),
                     )
                     .when(!only.text.is_empty(), |this| {
-                        this.child(div().font_medium().child(visible(&only.text)))
+                        this.child(div().font_medium().child(text!(visible(&only.text))))
                     }),
             )
         }
@@ -220,7 +220,7 @@ fn buttons(tab: &Entity<Tab>, index: usize, cx: &App) -> impl IntoElement + use<
             div()
                 .text_size(CAPTION)
                 .text_color(cx.theme().muted_foreground)
-                .child(note.finding.rule.title()),
+                .child(text!(note.finding.rule.title())),
         )
 }
 

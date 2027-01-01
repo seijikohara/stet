@@ -22,7 +22,7 @@ fn is_dialog_open(scene: &mut Scene<'_>) -> bool {
 /// Selects the only finding of a kind with the arrow keys. The filter then has the keyboard.
 fn select_filter(scene: &mut Scene<'_>) {
     scene.press("cmd-1");
-    reach_group(scene, "shift-tab", Role::RadioButton, &["All, 3"]);
+    reach_group(scene, "shift-tab", Role::RadioButton, &["All 3"]);
     scene.press("right");
     let radios = scene.act(|window, _| window.find_all_by_role(Role::RadioButton));
     assert!(radios.iter().any(|radio| radio.focused() == Some(true)));

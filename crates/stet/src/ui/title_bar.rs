@@ -9,7 +9,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, text,
 };
 
 use super::{
@@ -144,12 +144,12 @@ impl Shell {
                 .flex_none()
                 .max_w_3_5()
                 .truncate()
-                .child(tab.name()),
+                .child(text!(tab.name())),
         )
         .when(tab.is_modified(cx) && !tab.is_draft(), |this| {
             this.child(caption("Edited", cx).flex_none())
         })
-        .child(caption(place, cx).min_w_0().truncate())
+        .children((!place.is_empty()).then(|| caption(place, cx).min_w_0().truncate()))
         .into_any_element()
     }
 }
